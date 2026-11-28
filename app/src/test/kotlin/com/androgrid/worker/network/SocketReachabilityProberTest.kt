@@ -1,17 +1,27 @@
 package com.androgrid.worker.network
 
 import com.google.common.truth.Truth.assertThat
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Test
+import java.net.InetAddress
 import java.net.ServerSocket
 
 /**
  * Unit tests for [SocketReachabilityProber] verifying non-blocking TCP socket pre-flight checks,
- * actionable diagnostics, error classification, and port bounds validation.
+ * actionable diagnostics, error classification, shared DNS/connect deadline, and cancellation.
  *
  * Traces to: [REQ-OP-001], [INV-001], [INV-002], Gate L-02
  */
 class SocketReachabilityProberTest {
+
+    @After
+    fun tearDown() {
+        SocketReachabilityProber.dnsResolverOverride = null
+        SocketReachabilityProber.socketConnectorOverride = null
+    }
 
     @Test
     fun probe_openListeningSocket_returnsReachable() = runBlocking {
@@ -91,6 +101,73 @@ class SocketReachabilityProberTest {
     }
 
     @Test
+    fun probe_sharedDeadline_distributesBudgetAcrossDnsAndConnect() = runBlocking {
+        var recordedConnectBudgetMs = -1
+        SocketReachabilityProber.dnsResolverOverride = { _, _ ->
+            delay(100)
+            InetAddress.getByName("127.0.0.1")
+        }
+        SocketReachabilityProber.socketConnectorOverride = { _, _, _, remainingMs ->
+            recordedConnectBudgetMs = remainingMs
+            PreFlightProbeResult.Reachable
+        }
+
+        val totalBudget = 300
+        val startNano = System.nanoTime()
+        val result = SocketReachabilityProber.probe("custom.hostname", 50051, timeoutMs = totalBudget)
+        val elapsedMs = (System.nanoTime() - startNano) / 1_000_000L
+
+        assertThat(result).isInstanceOf(PreFlightProbeResult.Reachable::class.java)
+        // Verify connect budget was reduced by the 100 ms spent on DNS (300 - 100 ~ 200 ms)
+        assertThat(recordedConnectBudgetMs).isAtMost(220)
+        assertThat(recordedConnectBudgetMs).isAtLeast(160)
+        // Total duration must remain within allocated budget
+        assertThat(elapsedMs).isLessThan(totalBudget.toLong() + 100L)
+    }
+
+    @Test
+    fun probe_dnsConsumingFullBudget_failsFastWithoutAttemptingConnect() = runBlocking {
+        var connectorInvoked = false
+        SocketReachabilityProber.dnsResolverOverride = { _, remainingMs ->
+            delay(remainingMs.toLong() + 10L)
+            null
+        }
+        SocketReachabilityProber.socketConnectorOverride = { _, _, _, _ ->
+            connectorInvoked = true
+            PreFlightProbeResult.Reachable
+        }
+
+        val totalBudget = 250
+        val startNano = System.nanoTime()
+        val result = SocketReachabilityProber.probe("custom.hostname", 50051, timeoutMs = totalBudget)
+        val elapsedMs = (System.nanoTime() - startNano) / 1_000_000L
+
+        assertThat(result).isInstanceOf(PreFlightProbeResult.Unreachable::class.java)
+        assertThat(connectorInvoked).isFalse()
+        assertThat(elapsedMs).isLessThan(totalBudget.toLong() + 100L)
+    }
+
+    @Test
+    fun probe_cancellation_cancelsOngoingProbeImmediately() = runBlocking {
+        SocketReachabilityProber.dnsResolverOverride = { _, _ ->
+            delay(5000)
+            InetAddress.getByName("127.0.0.1")
+        }
+
+        val startNano = System.nanoTime()
+        val job = launch {
+            SocketReachabilityProber.probe("custom.hostname", 50051, timeoutMs = 4000)
+        }
+        delay(50)
+        job.cancel()
+        job.join()
+        val elapsedMs = (System.nanoTime() - startNano) / 1_000_000L
+
+        // Must cancel immediately (~50-100 ms), not wait for 4000 ms or 5000 ms
+        assertThat(elapsedMs).isLessThan(200L)
+    }
+
+    @Test
     fun probe_boundedTimeout_doesNotExceedAllocatedBudget() = runBlocking {
         val startNano = System.nanoTime()
         val timeoutMs = 300
@@ -98,8 +175,8 @@ class SocketReachabilityProberTest {
         val elapsedMs = (System.nanoTime() - startNano) / 1_000_000L
 
         assertThat(result).isInstanceOf(PreFlightProbeResult.Unreachable::class.java)
-        // Verify total duration does not double or permit separate unbounded timeouts
-        assertThat(elapsedMs).isLessThan(timeoutMs.toLong() + 500L)
+        // Verify total duration does not exceed timeout budget plus small margin
+        assertThat(elapsedMs).isLessThan(timeoutMs.toLong() + 150L)
     }
 
     @Test

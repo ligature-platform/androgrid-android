@@ -40,6 +40,12 @@ import kotlin.coroutines.resume
  */
 object SocketReachabilityProber {
 
+    @androidx.annotation.VisibleForTesting
+    internal var dnsResolverOverride: (suspend (String, Int) -> InetAddress?)? = null
+
+    @androidx.annotation.VisibleForTesting
+    internal var socketConnectorOverride: (suspend (InetAddress, String, Int, Int) -> PreFlightProbeResult)? = null
+
     /**
      * Probes TCP reachability to specified host and port within an overall timeout deadline.
      *
@@ -102,38 +108,51 @@ object SocketReachabilityProber {
                 }
                 val elapsedMs = ((System.nanoTime() - startNano) / 1_000_000L).toInt()
                 val remainingMs = (timeoutMs - elapsedMs).coerceAtLeast(1)
-                return@withTimeoutOrNull connectOutboundSocket(addr, host, port, remainingMs)
+                return@withTimeoutOrNull socketConnectorOverride?.invoke(addr, host, port, remainingMs)
+                    ?: connectOutboundSocket(addr, host, port, remainingMs)
             }
 
-            // Platform check: On API 28 (Pie), asynchronous DNS is unavailable without blocking JVM lookups
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-                return@withTimeoutOrNull PreFlightProbeResult.DiagnosticUnavailable(
-                    host = host,
-                    port = port,
-                    message = "Asynchronous hostname DNS pre-flight diagnostic is unavailable on Android API 28 without numeric IP or NSD address.",
-                    actionableAdvice = "You can proceed directly with hostname enrollment, or specify an IPv4/IPv6 address for reachability pre-flight verification."
-                )
-            }
+            val resolvedAddr = if (dnsResolverOverride != null) {
+                val elapsedMsBeforeDns = ((System.nanoTime() - startNano) / 1_000_000L).toInt()
+                val remainingForDns = (timeoutMs - elapsedMsBeforeDns)
+                if (remainingForDns <= 0) {
+                    return@withTimeoutOrNull PreFlightProbeResult.Unreachable(
+                        host = host,
+                        port = port,
+                        message = "Connection timed out after ${timeoutMs}ms",
+                        actionableAdvice = "Overall probe deadline exceeded prior to DNS resolution."
+                    )
+                }
+                dnsResolverOverride?.invoke(cleanHost, remainingForDns)
+            } else {
+                // Platform check: On API 28 (Pie), asynchronous DNS is unavailable without blocking JVM lookups
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                    return@withTimeoutOrNull PreFlightProbeResult.DiagnosticUnavailable(
+                        host = host,
+                        port = port,
+                        message = "Asynchronous hostname DNS pre-flight diagnostic is unavailable on Android API 28 without numeric IP or NSD address.",
+                        actionableAdvice = "You can proceed directly with hostname enrollment, or specify an IPv4/IPv6 address for reachability pre-flight verification."
+                    )
+                }
 
-            // API 29+ (Android Q+): Platform DnsResolver with CancellationSignal within caller budget
-            val elapsedMsBeforeDns = ((System.nanoTime() - startNano) / 1_000_000L).toInt()
-            val remainingForDns = (timeoutMs - elapsedMsBeforeDns)
-            if (remainingForDns <= 0) {
-                return@withTimeoutOrNull PreFlightProbeResult.Unreachable(
-                    host = host,
-                    port = port,
-                    message = "Connection timed out after ${timeoutMs}ms",
-                    actionableAdvice = "Overall probe deadline exceeded prior to DNS resolution."
-                )
-            }
-
-            val resolvedAddr = resolveHostnameAsync(cleanHost, remainingForDns)
-                ?: return@withTimeoutOrNull PreFlightProbeResult.Unreachable(
-                    host = host,
-                    port = port,
-                    message = "Unknown host: cannot resolve $host",
-                    actionableAdvice = "Cannot resolve hostname '$host'. Verify DNS/mDNS reachability or use a direct IPv4/IPv6 address."
-                )
+                // API 29+ (Android Q+): Platform DnsResolver with CancellationSignal within caller budget
+                val elapsedMsBeforeDns = ((System.nanoTime() - startNano) / 1_000_000L).toInt()
+                val remainingForDns = (timeoutMs - elapsedMsBeforeDns)
+                if (remainingForDns <= 0) {
+                    return@withTimeoutOrNull PreFlightProbeResult.Unreachable(
+                        host = host,
+                        port = port,
+                        message = "Connection timed out after ${timeoutMs}ms",
+                        actionableAdvice = "Overall probe deadline exceeded prior to DNS resolution."
+                    )
+                }
+                resolveHostnameAsync(cleanHost, remainingForDns)
+            } ?: return@withTimeoutOrNull PreFlightProbeResult.Unreachable(
+                host = host,
+                port = port,
+                message = "Unknown host: cannot resolve $host",
+                actionableAdvice = "Cannot resolve hostname '$host'. Verify DNS/mDNS reachability or use a direct IPv4/IPv6 address."
+            )
 
             val elapsedMsAfterDns = ((System.nanoTime() - startNano) / 1_000_000L).toInt()
             val remainingForConnect = (timeoutMs - elapsedMsAfterDns)
@@ -146,7 +165,8 @@ object SocketReachabilityProber {
                 )
             }
 
-            connectOutboundSocket(resolvedAddr, host, port, remainingForConnect)
+            socketConnectorOverride?.invoke(resolvedAddr, host, port, remainingForConnect)
+                ?: connectOutboundSocket(resolvedAddr, host, port, remainingForConnect)
         } ?: PreFlightProbeResult.Unreachable(
             host = host,
             port = port,

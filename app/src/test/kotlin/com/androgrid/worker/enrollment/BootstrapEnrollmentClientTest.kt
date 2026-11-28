@@ -94,6 +94,57 @@ class BootstrapEnrollmentClientTest {
     }
 
     @Test
+    fun enroll_withSchemeAndDirectIp_resolvesCanonicalTlsAuthority() = runBlocking {
+        var recordedHost: String? = null
+        var recordedPort: Int? = null
+
+        val fakeService = object : EnrollmentServiceGrpcKt.EnrollmentServiceCoroutineImplBase() {
+            override suspend fun enrollWorker(request: EnrollWorkerRequest): EnrollWorkerResponse {
+                return EnrollWorkerResponse.newBuilder()
+                    .setSuccess(true)
+                    .setClientCertPem(testClientCertPem)
+                    .setCaCertPem(testCaCertPem)
+                    .build()
+            }
+        }
+
+        inProcessServer = InProcessServerBuilder.forName(serverName)
+            .directExecutor()
+            .addService(fakeService)
+            .build()
+            .start()
+
+        inProcessChannel = InProcessChannelBuilder.forName(serverName)
+            .directExecutor()
+            .build()
+
+        val client = GrpcBootstrapEnrollmentClient(channelProvider = { h, p ->
+            recordedHost = h
+            recordedPort = p
+            inProcessChannel
+        })
+
+        val payload = EnrollmentPayload(
+            clusterEndpoint = "https://cluster.internal:50051",
+            caFingerprint = validFingerprint,
+            pairingToken = "valid-token-123",
+            directIp = "192.168.1.150",
+            directPort = 50051
+        )
+
+        val result = client.enroll(payload, csrPem = "dummy-csr", effectiveNodeId = "worker_01")
+        assertThat(result).isInstanceOf(EnrollmentResult.Success::class.java)
+
+        // Socket routing targets directIp
+        assertThat(recordedHost).isEqualTo("192.168.1.150")
+        assertThat(recordedPort).isEqualTo(50051)
+
+        // TLS authority preserves canonical hostname without URI scheme prefix
+        assertThat(payload.resolveTlsAuthority()).isEqualTo("cluster.internal")
+        assertThat(payload.parseCanonicalEndpoint()).isEqualTo(Pair("cluster.internal", 50051))
+    }
+
+    @Test
     fun enroll_serverRejection_returnsFailureWithErrorMessage() = runBlocking {
         val fakeService = object : EnrollmentServiceGrpcKt.EnrollmentServiceCoroutineImplBase() {
             override suspend fun enrollWorker(request: EnrollWorkerRequest): EnrollWorkerResponse {

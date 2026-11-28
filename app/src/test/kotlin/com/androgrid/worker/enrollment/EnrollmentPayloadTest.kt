@@ -215,6 +215,35 @@ class EnrollmentPayloadTest {
         val (host, port) = payload.parseEndpoint()
         assertThat(host).isEqualTo("10.100.102.6")
         assertThat(port).isEqualTo(50051)
+
+        // Canonical hostname and TLS authority must strip scheme and preserve hostname
+        assertThat(payload.resolveTlsAuthority()).isEqualTo("androgrid.local")
+        val (canonicalHost, canonicalPort) = payload.parseCanonicalEndpoint()
+        assertThat(canonicalHost).isEqualTo("androgrid.local")
+        assertThat(canonicalPort).isEqualTo(50051)
+    }
+
+    @Test
+    fun parseEndpointDetails_stripsSchemesAndEnforcesCanonicalHostname() {
+        val (h1, p1) = EnrollmentPayload.parseEndpointDetails("https://androgrid.local:50051")
+        assertThat(h1).isEqualTo("androgrid.local")
+        assertThat(p1).isEqualTo(50051)
+
+        val (h2, p2) = EnrollmentPayload.parseEndpointDetails("http://cluster.internal:8080/path?query=1")
+        assertThat(h2).isEqualTo("cluster.internal")
+        assertThat(p2).isEqualTo(8080)
+
+        val (h3, p3) = EnrollmentPayload.parseEndpointDetails("grpc://192.168.1.50:50051")
+        assertThat(h3).isEqualTo("192.168.1.50")
+        assertThat(p3).isEqualTo(50051)
+
+        val (h4, p4) = EnrollmentPayload.parseEndpointDetails("https://[2001:db8::1]:50051")
+        assertThat(h4).isEqualTo("2001:db8::1")
+        assertThat(p4).isEqualTo(50051)
+
+        val (h5, p5) = EnrollmentPayload.parseEndpointDetails("cluster.internal", defaultPort = 443)
+        assertThat(h5).isEqualTo("cluster.internal")
+        assertThat(p5).isEqualTo(443)
     }
 
     @Test

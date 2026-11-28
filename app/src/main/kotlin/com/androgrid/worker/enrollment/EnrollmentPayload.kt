@@ -40,6 +40,67 @@ data class EnrollmentPayload(
         }
     }
 
+    companion object {
+        /**
+         * Unified canonical endpoint parser that strips URI schemes (http://, https://, grpc://),
+         * path components, query strings, and bracketed IPv6 envelopes.
+         *
+         * @param raw Raw endpoint string.
+         * @param defaultPort Default port if unspecified (defaults to 50051).
+         * @return Pair containing validated host/authority string and integer port.
+         */
+        fun parseEndpointDetails(raw: String, defaultPort: Int = 50051): Pair<String, Int> {
+            var trimmed = raw.trim()
+            val schemeIndex = trimmed.indexOf("://")
+            if (schemeIndex >= 0) {
+                trimmed = trimmed.substring(schemeIndex + 3)
+            }
+            val pathIndex = trimmed.indexOf('/')
+            if (pathIndex >= 0) {
+                trimmed = trimmed.substring(0, pathIndex)
+            }
+            val queryIndex = trimmed.indexOf('?')
+            if (queryIndex >= 0) {
+                trimmed = trimmed.substring(0, queryIndex)
+            }
+            if (trimmed.startsWith('[')) {
+                val closeBracket = trimmed.indexOf(']')
+                if (closeBracket > 0) {
+                    val host = trimmed.substring(1, closeBracket)
+                    val remainder = trimmed.substring(closeBracket + 1)
+                    val port = if (remainder.startsWith(':')) {
+                        remainder.removePrefix(":").toIntOrNull()?.takeIf { it in 1..65535 } ?: defaultPort
+                    } else {
+                        defaultPort
+                    }
+                    return Pair(host, port)
+                }
+            }
+            val colonIndex = trimmed.lastIndexOf(':')
+            return if (colonIndex > 0 && colonIndex < trimmed.length - 1) {
+                val possiblePort = trimmed.substring(colonIndex + 1).toIntOrNull()
+                if (possiblePort != null && possiblePort in 1..65535) {
+                    val host = trimmed.substring(0, colonIndex).removePrefix("[").removeSuffix("]")
+                    Pair(host, possiblePort)
+                } else {
+                    Pair(trimmed.removePrefix("[").removeSuffix("]"), defaultPort)
+                }
+            } else {
+                Pair(trimmed.removePrefix("[").removeSuffix("]"), defaultPort)
+            }
+        }
+    }
+
+    /**
+     * Resolves the canonical host and port from clusterEndpoint, stripping URI schemes and paths.
+     *
+     * @param defaultPort Default port if unspecified (defaults to 50051).
+     * @return Pair containing canonical hostname/IP and integer port.
+     */
+    fun parseCanonicalEndpoint(defaultPort: Int = 50051): Pair<String, Int> {
+        return parseEndpointDetails(clusterEndpoint, defaultPort)
+    }
+
     /**
      * Resolves host and port components, preferring directIp and directPort when present.
      *
@@ -48,17 +109,10 @@ data class EnrollmentPayload(
      */
     fun parseEndpoint(defaultPort: Int = 50051): Pair<String, Int> {
         if (!directIp.isNullOrBlank() && directPort != null && directPort in 1..65535) {
-            return Pair(directIp, directPort)
+            val (parsedDirectHost, _) = parseEndpointDetails(directIp, directPort)
+            return Pair(parsedDirectHost, directPort)
         }
-        val trimmed = clusterEndpoint.trim()
-        val colonIndex = trimmed.lastIndexOf(':')
-        return if (colonIndex > 0 && colonIndex < trimmed.length - 1) {
-            val host = trimmed.substring(0, colonIndex).removePrefix("[").removeSuffix("]")
-            val port = trimmed.substring(colonIndex + 1).toIntOrNull()?.takeIf { it in 1..65535 } ?: defaultPort
-            Pair(host, port)
-        } else {
-            Pair(trimmed, defaultPort)
-        }
+        return parseCanonicalEndpoint(defaultPort)
     }
 
     /**
@@ -70,13 +124,7 @@ data class EnrollmentPayload(
      * @return Hostname or IP string for TLS SNI and server certificate verification.
      */
     fun resolveTlsAuthority(): String {
-        val trimmed = clusterEndpoint.trim()
-        val colonIndex = trimmed.lastIndexOf(':')
-        return if (colonIndex > 0 && colonIndex < trimmed.length - 1) {
-            trimmed.substring(0, colonIndex).removePrefix("[").removeSuffix("]")
-        } else {
-            trimmed
-        }
+        return parseCanonicalEndpoint().first
     }
 
     /**

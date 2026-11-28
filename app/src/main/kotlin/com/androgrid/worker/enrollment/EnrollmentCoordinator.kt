@@ -65,11 +65,16 @@ class EnrollmentCoordinator(
                     keyProvider.installCertificateChain(keyAlias, result.clientCertPem, result.caCertPem)
 
                     // Step 5: Update cluster settings repository
-                    val (host, port) = payload.parseEndpoint()
-                    if (port == 443) {
-                        settingsRepository.updateCellularEndpoint(host, port)
+                    // Preserve the canonical hostname through saved configuration so subsequent worker
+                    // operations (SyncNodeState, RegisterNode, artifact downloads) verify TLS against
+                    // the canonical hostname authority.
+                    val (canonicalHost, canonicalPort) = payload.parseCanonicalEndpoint()
+                    val (_, connectPort) = payload.parseEndpoint()
+                    val effectivePort = if (canonicalPort != 50051) canonicalPort else connectPort
+                    if (effectivePort == 443) {
+                        settingsRepository.updateCellularEndpoint(canonicalHost, effectivePort)
                     } else {
-                        settingsRepository.updateWifiEndpoint(host, port)
+                        settingsRepository.updateWifiEndpoint(canonicalHost, effectivePort)
                     }
 
                     // For clientKeyPem, anchor it to KeyStore alias and reset lifecycle state atomically
