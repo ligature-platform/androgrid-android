@@ -93,6 +93,7 @@ class WorkerDashboardViewModelTest {
 
     @After
     fun tearDown() {
+        testDispatcher.scheduler.advanceUntilIdle()
         Dispatchers.resetMain()
     }
 
@@ -535,18 +536,18 @@ class WorkerDashboardViewModelTest {
         testScheduler.advanceUntilIdle()
 
         // Trigger probe to create active probe with generation 1
-        viewModel.submitProbe("192.168.1.50", 50051)
+        viewModel.submitProbe("127.0.0.1", 50051, timeoutMs = 50)
         testScheduler.advanceUntilIdle()
 
         val active = viewModel.uiState.value.activeProbe
         assertThat(active).isNotNull()
-        assertThat(active!!.targetHost).isEqualTo("192.168.1.50")
+        assertThat(active!!.targetHost).isEqualTo("127.0.0.1")
         assertThat(active.targetPort).isEqualTo(50051)
         val expectedGen = active.generation
 
         var executed = false
         // Valid execution: matching generation and target
-        val confirmed = viewModel.confirmAndExecute(expectedGen, "192.168.1.50", 50051) {
+        val confirmed = viewModel.confirmAndExecute(expectedGen, "127.0.0.1", 50051) {
             executed = true
         }
         assertThat(confirmed).isTrue()
@@ -554,7 +555,7 @@ class WorkerDashboardViewModelTest {
 
         // Invalid execution 1: obsolete generation
         var executedObsolete = false
-        val confirmedObsolete = viewModel.confirmAndExecute(expectedGen - 1, "192.168.1.50", 50051) {
+        val confirmedObsolete = viewModel.confirmAndExecute(expectedGen - 1, "127.0.0.1", 50051) {
             executedObsolete = true
         }
         assertThat(confirmedObsolete).isFalse()
@@ -562,7 +563,7 @@ class WorkerDashboardViewModelTest {
 
         // Invalid execution 2: mismatched host/port target
         var executedWrongTarget = false
-        val confirmedWrongTarget = viewModel.confirmAndExecute(expectedGen, "192.168.1.99", 50051) {
+        val confirmedWrongTarget = viewModel.confirmAndExecute(expectedGen, "127.0.0.1", 50052) {
             executedWrongTarget = true
         }
         assertThat(confirmedWrongTarget).isFalse()
@@ -587,7 +588,7 @@ class WorkerDashboardViewModelTest {
         )
         testScheduler.advanceUntilIdle()
 
-        viewModel.submitProbe("192.168.1.50", 50051)
+        viewModel.submitProbe("127.0.0.1", 50051, timeoutMs = 50)
         testScheduler.advanceUntilIdle()
         assertThat(viewModel.uiState.value.activeProbe).isNotNull()
 
@@ -646,7 +647,7 @@ class WorkerDashboardViewModelTest {
         )
         testScheduler.advanceUntilIdle()
 
-        val oldGen = viewModel.submitProbe("192.168.1.50", 50051)
+        val oldGen = viewModel.submitProbe("127.0.0.1", 50051, timeoutMs = 50)
         testScheduler.advanceUntilIdle()
 
         val oldEpoch = viewModel.uiState.value.networkSessionEpoch
@@ -661,18 +662,18 @@ class WorkerDashboardViewModelTest {
 
         // Old confirmation action with old generation is rejected
         var executedOld = false
-        val confirmedOld = viewModel.confirmAndExecute(oldGen, "192.168.1.50", 50051) {
+        val confirmedOld = viewModel.confirmAndExecute(oldGen, "127.0.0.1", 50051) {
             executedOld = true
         }
         assertThat(confirmedOld).isFalse()
         assertThat(executedOld).isFalse()
 
         // New probe on new network succeeds and can be confirmed
-        val currentGen = viewModel.submitProbe("192.168.1.50", 50051)
+        val currentGen = viewModel.submitProbe("127.0.0.1", 50051, timeoutMs = 50)
         testScheduler.advanceUntilIdle()
 
         var executedNew = false
-        val confirmedNew = viewModel.confirmAndExecute(currentGen, "192.168.1.50", 50051) {
+        val confirmedNew = viewModel.confirmAndExecute(currentGen, "127.0.0.1", 50051) {
             executedNew = true
         }
         assertThat(confirmedNew).isTrue()
@@ -697,7 +698,7 @@ class WorkerDashboardViewModelTest {
         )
         testScheduler.advanceUntilIdle()
 
-        val probeGen = viewModel.submitProbe("192.168.1.50", 50051)
+        val probeGen = viewModel.submitProbe("127.0.0.1", 50051, timeoutMs = 50)
 
         // Stop UI
         viewModel.onUiStopped()
@@ -705,7 +706,7 @@ class WorkerDashboardViewModelTest {
 
         // Late confirmation must be rejected
         var executed = false
-        val confirmed = viewModel.confirmAndExecute(probeGen, "192.168.1.50", 50051) {
+        val confirmed = viewModel.confirmAndExecute(probeGen, "127.0.0.1", 50051) {
             executed = true
         }
         assertThat(confirmed).isFalse()
