@@ -6,6 +6,17 @@ import com.androgrid.worker.network.PreFlightProbeResult
 import com.androgrid.worker.telemetry.TaskLedgerEntry
 
 /**
+ * Active probe session descriptor with target, generation, and result identity.
+ */
+data class ActiveProbe(
+    val targetHost: String,
+    val targetPort: Int,
+    val generation: Long,
+    val result: PreFlightProbeResult? = null,
+    val isProbing: Boolean = false
+)
+
+/**
  * UI State model for the mobile worker dashboard.
  *
  * Traces to: Section 6.1, [REQ-VER-001], [REQ-VER-002], [INV-003], [NFR-POW-001], ADR-008
@@ -29,10 +40,12 @@ data class WorkerDashboardState(
     val statusBannerText: String = "Offline: Execution Paused",
     val discoveredClusters: List<DiscoveredCluster> = emptyList(),
     val isConfigured: Boolean = false,
-    val probeResult: PreFlightProbeResult? = null,
-    val isProbing: Boolean = false,
+    val activeProbe: ActiveProbe? = null,
+    val networkSessionEpoch: Long = 0L,
     val discoveryFallbackTriggered: Boolean = false
 ) {
+    val probeResult: PreFlightProbeResult? get() = activeProbe?.result
+    val isProbing: Boolean get() = activeProbe?.isProbing == true
     /**
      * Formats RAM in Gigabytes with 1 decimal place.
      */

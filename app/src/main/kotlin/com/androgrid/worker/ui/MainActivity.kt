@@ -189,26 +189,52 @@ class MainActivity : ComponentActivity() {
                 val (host, port) = payload.parseEndpoint()
 
                 // Non-blocking pre-flight reachability check delegated to ViewModel [REQ-OP-001], Gate L-02
-                viewModel.submitProbe(host, port, timeoutMs = 2500) { probeResult ->
-                    if (probeResult is PreFlightProbeResult.Unreachable) {
-                        if (!isFinishing && !isDestroyed) {
-                            AlertDialog.Builder(this@MainActivity)
-                                .setTitle("Cluster Pre-Flight Check Failed")
-                                .setMessage(
-                                    "Target: $host:$port\n\n" +
-                                    "${probeResult.message}\n\n" +
-                                    "Actionable Guidance:\n" +
-                                    "${probeResult.actionableAdvice}\n\n" +
-                                    "Do you wish to proceed with enrollment anyway?"
-                                )
-                                .setPositiveButton("Proceed") { _, _ ->
-                                    executeEnrollmentPayload(payload)
-                                }
-                                .setNegativeButton("Cancel", null)
-                                .show()
+                viewModel.submitProbe(host, port, timeoutMs = 2500) { probeResult, generation ->
+                    when (probeResult) {
+                        is PreFlightProbeResult.Reachable -> {
+                            viewModel.confirmAndExecute(generation, host, port) {
+                                executeEnrollmentPayload(payload)
+                            }
                         }
-                    } else {
-                        executeEnrollmentPayload(payload)
+                        is PreFlightProbeResult.Unreachable -> {
+                            if (!isFinishing && !isDestroyed) {
+                                AlertDialog.Builder(this@MainActivity)
+                                    .setTitle("Cluster Pre-Flight Check Failed")
+                                    .setMessage(
+                                        "Target: $host:$port\n\n" +
+                                        "${probeResult.message}\n\n" +
+                                        "Actionable Guidance:\n" +
+                                        "${probeResult.actionableAdvice}\n\n" +
+                                        "Do you wish to proceed with enrollment anyway?"
+                                    )
+                                    .setPositiveButton("Proceed") { _, _ ->
+                                        viewModel.confirmAndExecute(generation, host, port) {
+                                            executeEnrollmentPayload(payload)
+                                        }
+                                    }
+                                    .setNegativeButton("Cancel", null)
+                                    .show()
+                            }
+                        }
+                        is PreFlightProbeResult.DiagnosticUnavailable -> {
+                            if (!isFinishing && !isDestroyed) {
+                                AlertDialog.Builder(this@MainActivity)
+                                    .setTitle("Pre-Flight Diagnostic Unavailable")
+                                    .setMessage(
+                                        "Target: $host:$port\n\n" +
+                                        "${probeResult.message}\n\n" +
+                                        "${probeResult.actionableAdvice}\n\n" +
+                                        "Do you wish to proceed with enrollment anyway?"
+                                    )
+                                    .setPositiveButton("Proceed") { _, _ ->
+                                        viewModel.confirmAndExecute(generation, host, port) {
+                                            executeEnrollmentPayload(payload)
+                                        }
+                                    }
+                                    .setNegativeButton("Cancel", null)
+                                    .show()
+                            }
+                        }
                     }
                 }
             } catch (e: Exception) {
@@ -515,7 +541,17 @@ class MainActivity : ComponentActivity() {
 
         if (cluster != null && isUnconfigured) {
             discoveryCardView.visibility = View.VISIBLE
-            val probe = state.probeResult
+            val activeProbe = state.activeProbe
+            // Associate probe result with discovered cluster strictly when target matches
+            val probe = if (activeProbe != null &&
+                activeProbe.targetHost == cluster.host &&
+                activeProbe.targetPort == cluster.port
+            ) {
+                activeProbe.result
+            } else {
+                null
+            }
+
             if (probe is PreFlightProbeResult.Unreachable) {
                 discoveryDetailsView.text = "Host: ${cluster.endpoint()} (Cluster: ${cluster.clusterName})\n⚠️ Reachability Warning: ${probe.actionableAdvice}"
                 discoveryDetailsView.setTextColor(Color.parseColor("#FFCC80"))
@@ -590,26 +626,52 @@ class MainActivity : ComponentActivity() {
             .setPositiveButton("Connect & Pair") { _, _ ->
                 val token = input.text.toString().trim()
                 if (token.isNotBlank()) {
-                    viewModel.submitProbe(cluster.host, cluster.port, timeoutMs = 2500) { probe ->
-                        if (probe is PreFlightProbeResult.Unreachable) {
-                            if (!isFinishing && !isDestroyed) {
-                                AlertDialog.Builder(this@MainActivity)
-                                    .setTitle("Cluster Pre-Flight Check Failed")
-                                    .setMessage(
-                                        "Target: ${cluster.endpoint()}\n\n" +
-                                        "${probe.message}\n\n" +
-                                        "Actionable Guidance:\n" +
-                                        "${probe.actionableAdvice}\n\n" +
-                                        "Do you wish to proceed with enrollment anyway?"
-                                    )
-                                    .setPositiveButton("Proceed") { _, _ ->
-                                        executeEnrollmentWithToken(cluster, token)
-                                    }
-                                    .setNegativeButton("Cancel", null)
-                                    .show()
+                    viewModel.submitProbe(cluster.host, cluster.port, timeoutMs = 2500) { probe, generation ->
+                        when (probe) {
+                            is PreFlightProbeResult.Reachable -> {
+                                viewModel.confirmAndExecute(generation, cluster.host, cluster.port) {
+                                    executeEnrollmentWithToken(cluster, token)
+                                }
                             }
-                        } else {
-                            executeEnrollmentWithToken(cluster, token)
+                            is PreFlightProbeResult.Unreachable -> {
+                                if (!isFinishing && !isDestroyed) {
+                                    AlertDialog.Builder(this@MainActivity)
+                                        .setTitle("Cluster Pre-Flight Check Failed")
+                                        .setMessage(
+                                            "Target: ${cluster.endpoint()}\n\n" +
+                                            "${probe.message}\n\n" +
+                                            "Actionable Guidance:\n" +
+                                            "${probe.actionableAdvice}\n\n" +
+                                            "Do you wish to proceed with enrollment anyway?"
+                                        )
+                                        .setPositiveButton("Proceed") { _, _ ->
+                                            viewModel.confirmAndExecute(generation, cluster.host, cluster.port) {
+                                                executeEnrollmentWithToken(cluster, token)
+                                            }
+                                        }
+                                        .setNegativeButton("Cancel", null)
+                                        .show()
+                                }
+                            }
+                            is PreFlightProbeResult.DiagnosticUnavailable -> {
+                                if (!isFinishing && !isDestroyed) {
+                                    AlertDialog.Builder(this@MainActivity)
+                                        .setTitle("Pre-Flight Diagnostic Unavailable")
+                                        .setMessage(
+                                            "Target: ${cluster.endpoint()}\n\n" +
+                                            "${probe.message}\n\n" +
+                                            "${probe.actionableAdvice}\n\n" +
+                                            "Do you wish to proceed with pairing anyway?"
+                                        )
+                                        .setPositiveButton("Proceed") { _, _ ->
+                                            viewModel.confirmAndExecute(generation, cluster.host, cluster.port) {
+                                                executeEnrollmentWithToken(cluster, token)
+                                            }
+                                        }
+                                        .setNegativeButton("Cancel", null)
+                                        .show()
+                                }
+                            }
                         }
                     }
                 } else {
@@ -693,27 +755,53 @@ class MainActivity : ComponentActivity() {
                     return@setPositiveButton
                 }
 
-                viewModel.submitProbe(host, port, timeoutMs = 2500) { probeResult ->
-                    if (probeResult is PreFlightProbeResult.Unreachable) {
-                        if (!isFinishing && !isDestroyed) {
-                            AlertDialog.Builder(this@MainActivity)
-                                .setTitle("Pre-Flight Check Failed")
-                                .setMessage(
-                                    "Target: $host:$port\n\n" +
-                                    "${probeResult.message}\n\n" +
-                                    "Actionable Guidance:\n" +
-                                    "${probeResult.actionableAdvice}\n\n" +
-                                    "Do you want to proceed with these manual settings anyway?"
-                                )
-                                .setPositiveButton("Proceed Anyway") { _, _ ->
-                                    applyManualSettings(host, port, token, ca)
-                                }
-                                .setNegativeButton("Cancel", null)
-                                .show()
+                viewModel.submitProbe(host, port, timeoutMs = 2500) { probeResult, generation ->
+                    when (probeResult) {
+                        is PreFlightProbeResult.Reachable -> {
+                            viewModel.confirmAndExecute(generation, host, port) {
+                                Toast.makeText(this@MainActivity, "Host $host:$port is reachable!", Toast.LENGTH_SHORT).show()
+                                applyManualSettings(host, port, token, ca)
+                            }
                         }
-                    } else {
-                        Toast.makeText(this@MainActivity, "Host $host:$port is reachable!", Toast.LENGTH_SHORT).show()
-                        applyManualSettings(host, port, token, ca)
+                        is PreFlightProbeResult.Unreachable -> {
+                            if (!isFinishing && !isDestroyed) {
+                                AlertDialog.Builder(this@MainActivity)
+                                    .setTitle("Pre-Flight Check Failed")
+                                    .setMessage(
+                                        "Target: $host:$port\n\n" +
+                                        "${probeResult.message}\n\n" +
+                                        "Actionable Guidance:\n" +
+                                        "${probeResult.actionableAdvice}\n\n" +
+                                        "Do you want to proceed with these manual settings anyway?"
+                                    )
+                                    .setPositiveButton("Proceed Anyway") { _, _ ->
+                                        viewModel.confirmAndExecute(generation, host, port) {
+                                            applyManualSettings(host, port, token, ca)
+                                        }
+                                    }
+                                    .setNegativeButton("Cancel", null)
+                                    .show()
+                            }
+                        }
+                        is PreFlightProbeResult.DiagnosticUnavailable -> {
+                            if (!isFinishing && !isDestroyed) {
+                                AlertDialog.Builder(this@MainActivity)
+                                    .setTitle("Pre-Flight Diagnostic Unavailable")
+                                    .setMessage(
+                                        "Target: $host:$port\n\n" +
+                                        "${probeResult.message}\n\n" +
+                                        "${probeResult.actionableAdvice}\n\n" +
+                                        "Do you want to proceed with these manual settings anyway?"
+                                    )
+                                    .setPositiveButton("Proceed Anyway") { _, _ ->
+                                        viewModel.confirmAndExecute(generation, host, port) {
+                                            applyManualSettings(host, port, token, ca)
+                                        }
+                                    }
+                                    .setNegativeButton("Cancel", null)
+                                    .show()
+                            }
+                        }
                     }
                 }
             }

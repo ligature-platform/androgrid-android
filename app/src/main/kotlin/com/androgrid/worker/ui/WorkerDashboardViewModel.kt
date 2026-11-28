@@ -122,16 +122,21 @@ class WorkerDashboardViewModel(
 
                 if (!isNowEmpty) {
                     cancelDiscoveryFallbackTimer()
-                    val first = clusters.first()
-                    val endpoint = first.endpoint()
-                    if (endpoint != lastProbedEndpoint) {
-                        lastProbedEndpoint = endpoint
-                        submitProbe(first.host, first.port)
+                    val shouldAutoProbe = isUiVisible &&
+                        _uiState.value.route is NetworkRoute.LanConnected &&
+                        !_uiState.value.isConfigured
+                    if (shouldAutoProbe) {
+                        val first = clusters.first()
+                        val endpoint = first.endpoint()
+                        if (endpoint != lastProbedEndpoint) {
+                            lastProbedEndpoint = endpoint
+                            submitProbe(first.host, first.port)
+                        }
                     }
                 } else {
                     lastProbedEndpoint = null
-                    _uiState.update { it.copy(probeResult = null) }
-                    if (!wasEmpty && isNowEmpty) {
+                    cancelProbe()
+                    if (!wasEmpty && isNowEmpty && isUiVisible) {
                         startDiscoveryFallbackTimerIfNeeded()
                     }
                 }
@@ -180,10 +185,15 @@ class WorkerDashboardViewModel(
 
         val battery = batteryProvider.getBatteryStatus()
         val thermalStatus = thermalStatusListener?.currentThermalStatus ?: _uiState.value.thermalStatus
+        val nextEpoch = _uiState.value.networkSessionEpoch + 1L
+
+        cancelProbe()
+        cancelDiscoveryFallbackTimer()
 
         _uiState.update { state ->
             state.copy(
                 route = route,
+                networkSessionEpoch = nextEpoch,
                 statusBannerText = bannerText,
                 batteryPercent = battery.levelPercent,
                 isCharging = battery.isCharging,
@@ -216,14 +226,19 @@ class WorkerDashboardViewModel(
     }
 
     private fun startDiscoveryFallbackTimerIfNeeded() {
-        if (!_uiState.value.isConfigured &&
+        if (isUiVisible &&
+            !_uiState.value.isConfigured &&
             _uiState.value.route is NetworkRoute.LanConnected &&
             _uiState.value.discoveredClusters.isEmpty()
         ) {
             if (fallbackTimerJob == null || fallbackTimerJob?.isCompleted == true) {
                 fallbackTimerJob = viewModelScope.launch {
                     delay(10000L)
-                    if (!_uiState.value.isConfigured && _uiState.value.discoveredClusters.isEmpty()) {
+                    if (isUiVisible &&
+                        !_uiState.value.isConfigured &&
+                        _uiState.value.route is NetworkRoute.LanConnected &&
+                        _uiState.value.discoveredClusters.isEmpty()
+                    ) {
                         _uiState.update { it.copy(discoveryFallbackTriggered = true) }
                     }
                 }
@@ -238,26 +253,79 @@ class WorkerDashboardViewModel(
     }
 
     /**
-     * Submits a non-blocking TCP socket reachability probe with generation tracking.
+     * Submits a non-blocking TCP socket reachability probe with generation and target tracking.
      * Cancels any in-flight probe session and updates state upon completion.
      */
     fun submitProbe(
         host: String,
         port: Int,
         timeoutMs: Int = 2000,
-        onComplete: ((PreFlightProbeResult) -> Unit)? = null
+        onComplete: ((PreFlightProbeResult, Long) -> Unit)? = null
     ): Long {
         val gen = ++probeGeneration
         probeJob?.cancel()
-        _uiState.update { it.copy(isProbing = true) }
+        _uiState.update { state ->
+            state.copy(
+                activeProbe = ActiveProbe(
+                    targetHost = host,
+                    targetPort = port,
+                    generation = gen,
+                    result = null,
+                    isProbing = true
+                )
+            )
+        }
         probeJob = viewModelScope.launch {
             val result = SocketReachabilityProber.probe(host, port, timeoutMs)
             if (gen == probeGeneration) {
-                _uiState.update { it.copy(isProbing = false, probeResult = result) }
-                onComplete?.invoke(result)
+                _uiState.update { state ->
+                    if (state.activeProbe?.generation == gen) {
+                        state.copy(
+                            activeProbe = state.activeProbe.copy(
+                                result = result,
+                                isProbing = false
+                            )
+                        )
+                    } else {
+                        state
+                    }
+                }
+                onComplete?.invoke(result, gen)
             }
         }
         return gen
+    }
+
+    /** Overload for callers who only inspect the result without generation handling. */
+    fun submitProbe(
+        host: String,
+        port: Int,
+        timeoutMs: Int = 2000,
+        onCompleteSimple: ((PreFlightProbeResult) -> Unit)?
+    ): Long = submitProbe(host, port, timeoutMs) { result, _ -> onCompleteSimple?.invoke(result) }
+
+    /**
+     * Confirms that an action was dispatched for the currently valid probe generation and target.
+     * Rejects delayed actions if the generation has been invalidated or superseded.
+     */
+    fun confirmAndExecute(
+        expectedGeneration: Long,
+        targetHost: String,
+        targetPort: Int,
+        action: () -> Unit
+    ): Boolean {
+        if (expectedGeneration != probeGeneration) {
+            return false
+        }
+        val current = _uiState.value.activeProbe ?: return false
+        if (current.generation != expectedGeneration ||
+            current.targetHost != targetHost ||
+            current.targetPort != targetPort
+        ) {
+            return false
+        }
+        action()
+        return true
     }
 
     /**
@@ -267,7 +335,8 @@ class WorkerDashboardViewModel(
         probeGeneration++
         probeJob?.cancel()
         probeJob = null
-        _uiState.update { it.copy(isProbing = false) }
+        lastProbedEndpoint = null
+        _uiState.update { it.copy(activeProbe = null) }
     }
 
     fun onUiStarted() {
@@ -278,6 +347,8 @@ class WorkerDashboardViewModel(
     fun onUiStopped() {
         isUiVisible = false
         discoveryManager?.stopDiscovery()
+        cancelDiscoveryFallbackTimer()
+        cancelProbe()
     }
 
     /**

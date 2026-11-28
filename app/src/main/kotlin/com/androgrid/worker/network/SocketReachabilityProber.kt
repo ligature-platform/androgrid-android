@@ -2,6 +2,7 @@ package com.androgrid.worker.network
 
 import android.os.Build
 import android.os.CancellationSignal
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -30,21 +31,21 @@ import kotlin.coroutines.resume
  * freeing carrier threads immediately without waiting for OS socket timeouts.
  *
  * Platform DNS Resolution & API-28 Limitation:
- * - Numeric IPv4 literals or NSD-resolved addresses connect directly via cancellable outbound sockets.
- * - Ordinary hostnames on API 29+ use the platform DnsResolver with CancellationSignal.
+ * - Numeric IPv4 literals, numeric IPv6 literals, or NSD-resolved addresses connect directly via cancellable outbound sockets.
+ * - Ordinary hostnames on API 29+ use the platform DnsResolver with CancellationSignal within a single unified timeout budget.
  * - Ordinary hostnames on API 28 with no numeric/NSD address return [PreFlightProbeResult.DiagnosticUnavailable],
- *   preserving hostname enrollment and certificate verification without false unreachable errors.
+ *   preserving hostname enrollment and certificate verification without false unreachable or false reachable states.
  *
  * Traces to: [REQ-OP-001], [INV-001], [INV-002], Gate L-02
  */
 object SocketReachabilityProber {
 
     /**
-     * Probes TCP reachability to specified host and port.
+     * Probes TCP reachability to specified host and port within an overall timeout deadline.
      *
-     * @param host Host IPv4 address or hostname to probe.
+     * @param host Host IPv4/IPv6 address or hostname to probe.
      * @param port TCP port to probe (must be between 1 and 65535).
-     * @param timeoutMs Connection timeout in milliseconds (must be > 0, default 2000 ms).
+     * @param timeoutMs Total connection timeout budget in milliseconds (must be > 0, default 2000 ms).
      * @return [PreFlightProbeResult.Reachable], [PreFlightProbeResult.Unreachable], or [PreFlightProbeResult.DiagnosticUnavailable].
      */
     suspend fun probe(
@@ -57,7 +58,7 @@ object SocketReachabilityProber {
                 host = host,
                 port = port,
                 message = "Target host is blank",
-                actionableAdvice = "Please provide a valid IPv4 address or hostname."
+                actionableAdvice = "Please provide a valid IPv4 or IPv6 address or hostname."
             )
         }
 
@@ -79,73 +80,118 @@ object SocketReachabilityProber {
             )
         }
 
-        // Fast-path: Numeric IPv4 literal constructed without DNS lookup
-        if (isIpv4Literal(host)) {
-            val addr = InetAddress.getByAddress(parseIpv4Bytes(host))
-            return connectOutboundSocket(addr, host, port, timeoutMs)
-        }
+        val cleanHost = host.trim().trimStart('[').trimEnd(']')
+        val startNano = System.nanoTime()
 
-        // Platform check: On API 28 (Pie), asynchronous DNS is unavailable without blocking JVM lookups
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            return PreFlightProbeResult.DiagnosticUnavailable(
-                host = host,
-                port = port,
-                message = "Asynchronous hostname DNS pre-flight diagnostic is unavailable on Android API 28 without numeric IP or NSD address.",
-                actionableAdvice = "You can proceed directly with hostname enrollment, or specify an IPv4 address for reachability pre-flight verification."
-            )
-        }
+        return withTimeoutOrNull(timeoutMs.toLong() + 50L) {
+            // Fast-path: Numeric IPv4 or IPv6 literal constructed without DNS lookup
+            if (isNumericIp(cleanHost)) {
+                val addr = try {
+                    if (isIpv4Literal(cleanHost)) {
+                        InetAddress.getByAddress(parseIpv4Bytes(cleanHost))
+                    } else {
+                        InetAddress.getByName(cleanHost)
+                    }
+                } catch (e: Exception) {
+                    return@withTimeoutOrNull PreFlightProbeResult.Unreachable(
+                        host = host,
+                        port = port,
+                        message = "Invalid numeric IP address: ${e.message}",
+                        actionableAdvice = "Please specify a valid IPv4 or IPv6 address."
+                    )
+                }
+                val elapsedMs = ((System.nanoTime() - startNano) / 1_000_000L).toInt()
+                val remainingMs = (timeoutMs - elapsedMs).coerceAtLeast(1)
+                return@withTimeoutOrNull connectOutboundSocket(addr, host, port, remainingMs)
+            }
 
-        // API 29+ (Android Q+): Platform DnsResolver with CancellationSignal
-        val resolvedAddr = resolveHostnameAsync(host, timeoutMs)
-            ?: return PreFlightProbeResult.Unreachable(
-                host = host,
-                port = port,
-                message = "Unknown host: cannot resolve $host",
-                actionableAdvice = "Cannot resolve hostname '$host'. Verify DNS/mDNS reachability or use a direct IPv4 address."
-            )
+            // Platform check: On API 28 (Pie), asynchronous DNS is unavailable without blocking JVM lookups
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                return@withTimeoutOrNull PreFlightProbeResult.DiagnosticUnavailable(
+                    host = host,
+                    port = port,
+                    message = "Asynchronous hostname DNS pre-flight diagnostic is unavailable on Android API 28 without numeric IP or NSD address.",
+                    actionableAdvice = "You can proceed directly with hostname enrollment, or specify an IPv4/IPv6 address for reachability pre-flight verification."
+                )
+            }
 
-        return connectOutboundSocket(resolvedAddr, host, port, timeoutMs)
+            // API 29+ (Android Q+): Platform DnsResolver with CancellationSignal within caller budget
+            val elapsedMsBeforeDns = ((System.nanoTime() - startNano) / 1_000_000L).toInt()
+            val remainingForDns = (timeoutMs - elapsedMsBeforeDns)
+            if (remainingForDns <= 0) {
+                return@withTimeoutOrNull PreFlightProbeResult.Unreachable(
+                    host = host,
+                    port = port,
+                    message = "Connection timed out after ${timeoutMs}ms",
+                    actionableAdvice = "Overall probe deadline exceeded prior to DNS resolution."
+                )
+            }
+
+            val resolvedAddr = resolveHostnameAsync(cleanHost, remainingForDns)
+                ?: return@withTimeoutOrNull PreFlightProbeResult.Unreachable(
+                    host = host,
+                    port = port,
+                    message = "Unknown host: cannot resolve $host",
+                    actionableAdvice = "Cannot resolve hostname '$host'. Verify DNS/mDNS reachability or use a direct IPv4/IPv6 address."
+                )
+
+            val elapsedMsAfterDns = ((System.nanoTime() - startNano) / 1_000_000L).toInt()
+            val remainingForConnect = (timeoutMs - elapsedMsAfterDns)
+            if (remainingForConnect <= 0) {
+                return@withTimeoutOrNull PreFlightProbeResult.Unreachable(
+                    host = host,
+                    port = port,
+                    message = "Connection timed out after ${timeoutMs}ms",
+                    actionableAdvice = "DNS resolution consumed the total pre-flight probe budget of ${timeoutMs}ms."
+                )
+            }
+
+            connectOutboundSocket(resolvedAddr, host, port, remainingForConnect)
+        } ?: PreFlightProbeResult.Unreachable(
+            host = host,
+            port = port,
+            message = "Connection timed out after ${timeoutMs}ms",
+            actionableAdvice = "Host unreachable on port $port within ${timeoutMs}ms total budget. Check host firewall or network isolation."
+        )
     }
 
     private suspend fun resolveHostnameAsync(host: String, timeoutMs: Int): InetAddress? {
-        return try {
-            withTimeoutOrNull(timeoutMs.toLong()) {
-                suspendCancellableCoroutine { continuation ->
-                    val signal = CancellationSignal()
-                    continuation.invokeOnCancellation {
-                        signal.cancel()
-                    }
-                    try {
-                        android.net.DnsResolver.getInstance().query(
-                            null,
-                            host,
-                            android.net.DnsResolver.FLAG_EMPTY,
-                            { command -> command.run() },
-                            signal,
-                            object : android.net.DnsResolver.Callback<List<InetAddress>> {
-                                override fun onAnswer(answer: List<InetAddress>, rcode: Int) {
-                                    if (continuation.isActive) {
-                                        val ip = answer.firstOrNull { it is java.net.Inet4Address } ?: answer.firstOrNull()
-                                        continuation.resume(ip)
-                                    }
-                                }
-
-                                override fun onError(error: android.net.DnsResolver.DnsException) {
-                                    if (continuation.isActive) {
-                                        continuation.resume(null)
-                                    }
+        return withTimeoutOrNull(timeoutMs.toLong()) {
+            suspendCancellableCoroutine { continuation ->
+                val signal = CancellationSignal()
+                continuation.invokeOnCancellation {
+                    signal.cancel()
+                }
+                try {
+                    android.net.DnsResolver.getInstance().query(
+                        null,
+                        host,
+                        android.net.DnsResolver.FLAG_EMPTY,
+                        { command -> command.run() },
+                        signal,
+                        object : android.net.DnsResolver.Callback<List<InetAddress>> {
+                            override fun onAnswer(answer: List<InetAddress>, rcode: Int) {
+                                if (continuation.isActive) {
+                                    val ip = answer.firstOrNull { it is java.net.Inet4Address } ?: answer.firstOrNull()
+                                    continuation.resume(ip)
                                 }
                             }
-                        )
-                    } catch (_: Throwable) {
-                        if (continuation.isActive) {
-                            continuation.resume(null)
+
+                            override fun onError(error: android.net.DnsResolver.DnsException) {
+                                if (continuation.isActive) {
+                                    continuation.resume(null)
+                                }
+                            }
                         }
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    if (continuation.isActive) {
+                        continuation.resume(null)
                     }
                 }
             }
-        } catch (_: Throwable) {
-            null
         }
     }
 
@@ -155,7 +201,7 @@ object SocketReachabilityProber {
         port: Int,
         timeoutMs: Int
     ): PreFlightProbeResult {
-        val result = withTimeoutOrNull(timeoutMs.toLong() + 100L) {
+        val result = withTimeoutOrNull(timeoutMs.toLong() + 50L) {
             withContext(Dispatchers.IO) {
                 suspendCancellableCoroutine { continuation ->
                     val socket = Socket()
@@ -171,10 +217,12 @@ object SocketReachabilityProber {
                         if (!continuation.isActive) {
                             return@suspendCancellableCoroutine
                         }
-                        socket.connect(endpoint, timeoutMs)
+                        socket.connect(endpoint, timeoutMs.coerceAtLeast(1))
                         if (continuation.isActive) {
                             continuation.resume(PreFlightProbeResult.Reachable)
                         }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: SocketTimeoutException) {
                         if (continuation.isActive) {
                             continuation.resume(
@@ -256,8 +304,14 @@ object SocketReachabilityProber {
             host = host,
             port = port,
             message = "Connection timed out after ${timeoutMs}ms",
-            actionableAdvice = "Host unreachable on port $port. Check host firewall (Windows Defender Public profile) or AP station isolation."
+            actionableAdvice = "Host unreachable on port $port within timeout budget. Check host firewall or network reachability."
         )
+    }
+
+    internal fun isNumericIp(text: String): Boolean {
+        val trimmed = text.trim().trimStart('[').trimEnd(']')
+        if (isIpv4Literal(trimmed)) return true
+        return isIpv6Literal(trimmed)
     }
 
     internal fun isIpv4Literal(text: String): Boolean {
@@ -265,6 +319,16 @@ object SocketReachabilityProber {
         if (parts.size != 4) return false
         return parts.all { part ->
             part.isNotEmpty() && part.length <= 3 && part.all { it in '0'..'9' } && part.toInt() in 0..255
+        }
+    }
+
+    internal fun isIpv6Literal(text: String): Boolean {
+        if (!text.contains(':')) return false
+        return try {
+            val addr = InetAddress.getByName(text)
+            addr is java.net.Inet6Address
+        } catch (_: Throwable) {
+            false
         }
     }
 

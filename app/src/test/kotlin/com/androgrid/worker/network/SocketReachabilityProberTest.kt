@@ -57,6 +57,33 @@ class SocketReachabilityProberTest {
     }
 
     @Test
+    fun probe_numericIpv6_doesNotInvokeDnsResolution() = runBlocking {
+        // Numeric loopback IPv6 should be recognized as numeric without hostname resolution
+        val server = ServerSocket(0)
+        val port = server.localPort
+        try {
+            val result = SocketReachabilityProber.probe("::1", port, timeoutMs = 1000)
+            // Either reachable on systems with IPv6 loopback or unreachable on systems without IPv6 loopback,
+            // but MUST NEVER return DiagnosticUnavailable (which is reserved for unresolved hostnames on API 28)
+            assertThat(result).isNotInstanceOf(PreFlightProbeResult.DiagnosticUnavailable::class.java)
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun probe_bracketedIpv6_doesNotInvokeDnsResolution() = runBlocking {
+        val server = ServerSocket(0)
+        val port = server.localPort
+        try {
+            val result = SocketReachabilityProber.probe("[::1]", port, timeoutMs = 1000)
+            assertThat(result).isNotInstanceOf(PreFlightProbeResult.DiagnosticUnavailable::class.java)
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
     fun probe_unreachableHost_returnsFirewallOrIsolationGuidance() = runBlocking {
         val result = SocketReachabilityProber.probe("198.51.100.1", 50051, timeoutMs = 200)
         assertThat(result).isInstanceOf(PreFlightProbeResult.Unreachable::class.java)
