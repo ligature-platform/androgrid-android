@@ -18,13 +18,19 @@ sealed class NetworkRoute {
      * Active Wi-Fi LAN connection directed to local host orchestrator.
      * Persistent declarative sync loop active.
      */
-    data class LanConnected(val isMetered: Boolean) : NetworkRoute()
+    data class LanConnected(
+        val isMetered: Boolean,
+        val networkId: String? = null
+    ) : NetworkRoute()
 
     /**
      * Active metered Cellular WAN connection directed to Cloudflare Anycast ingress.
      * Ephemeral zero-keepalive unary execution active.
      */
-    data class CellularWan(val isMetered: Boolean) : NetworkRoute()
+    data class CellularWan(
+        val isMetered: Boolean,
+        val networkId: String? = null
+    ) : NetworkRoute()
 
     /**
      * No active network transport. Execution paused.
@@ -39,18 +45,24 @@ sealed class NetworkRoute {
  */
 object NetworkRouteEvaluator {
     /**
-     * Evaluates route state based on transport flags.
+     * Evaluates route state based on transport flags and network identity.
      * Wi-Fi LAN takes precedence over Cellular WAN if both are reported.
      *
      * @param isWifi true if TRANSPORT_WIFI is present.
      * @param isCellular true if TRANSPORT_CELLULAR is present.
      * @param isMetered true if connection is metered.
+     * @param networkId optional identifier of the underlying Network handle.
      * @return evaluated NetworkRoute.
      */
-    fun evaluate(isWifi: Boolean, isCellular: Boolean, isMetered: Boolean): NetworkRoute {
+    fun evaluate(
+        isWifi: Boolean,
+        isCellular: Boolean,
+        isMetered: Boolean,
+        networkId: String? = null
+    ): NetworkRoute {
         return when {
-            isWifi -> NetworkRoute.LanConnected(isMetered = isMetered)
-            isCellular -> NetworkRoute.CellularWan(isMetered = isMetered)
+            isWifi -> NetworkRoute.LanConnected(isMetered = isMetered, networkId = networkId)
+            isCellular -> NetworkRoute.CellularWan(isMetered = isMetered, networkId = networkId)
             else -> NetworkRoute.Offline
         }
     }
@@ -73,11 +85,13 @@ class NetworkRouteMonitor(
             val isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
             val isCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
             val isMetered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            val networkId = network.getNetworkHandle().toString()
 
             _currentRoute.value = NetworkRouteEvaluator.evaluate(
                 isWifi = isWifi,
                 isCellular = isCellular,
-                isMetered = isMetered
+                isMetered = isMetered,
+                networkId = networkId
             )
         }
 
@@ -91,10 +105,12 @@ class NetworkRouteMonitor(
                     val isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
                     val isCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
                     val isMetered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                    val networkId = active.getNetworkHandle().toString()
                     _currentRoute.value = NetworkRouteEvaluator.evaluate(
                         isWifi = isWifi,
                         isCellular = isCellular,
-                        isMetered = isMetered
+                        isMetered = isMetered,
+                        networkId = networkId
                     )
                 } else {
                     _currentRoute.value = NetworkRoute.Offline

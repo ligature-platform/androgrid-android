@@ -58,13 +58,19 @@ class SocketReachabilityProberTest {
 
     @Test
     fun probe_numericIpv6_doesNotInvokeDnsResolution() = runBlocking {
+        // Assert isNumericIp directly classifies numeric IPv6 literal without hostname lookup
+        assertThat(SocketReachabilityProber.isNumericIp("::1")).isTrue()
+        assertThat(SocketReachabilityProber.isNumericIp("[::1]")).isTrue()
+        assertThat(SocketReachabilityProber.isNumericIp("2001:db8::1")).isTrue()
+        assertThat(SocketReachabilityProber.isNumericIp("192.168.1.50")).isTrue()
+        assertThat(SocketReachabilityProber.isNumericIp("cluster.internal")).isFalse()
+
         // Numeric loopback IPv6 should be recognized as numeric without hostname resolution
         val server = ServerSocket(0)
         val port = server.localPort
         try {
             val result = SocketReachabilityProber.probe("::1", port, timeoutMs = 1000)
-            // Either reachable on systems with IPv6 loopback or unreachable on systems without IPv6 loopback,
-            // but MUST NEVER return DiagnosticUnavailable (which is reserved for unresolved hostnames on API 28)
+            // Must never return DiagnosticUnavailable (which is reserved for unresolved hostnames on API 28)
             assertThat(result).isNotInstanceOf(PreFlightProbeResult.DiagnosticUnavailable::class.java)
         } finally {
             server.close()
@@ -73,6 +79,7 @@ class SocketReachabilityProberTest {
 
     @Test
     fun probe_bracketedIpv6_doesNotInvokeDnsResolution() = runBlocking {
+        assertThat(SocketReachabilityProber.isNumericIp("[::1]")).isTrue()
         val server = ServerSocket(0)
         val port = server.localPort
         try {
@@ -81,6 +88,18 @@ class SocketReachabilityProberTest {
         } finally {
             server.close()
         }
+    }
+
+    @Test
+    fun probe_boundedTimeout_doesNotExceedAllocatedBudget() = runBlocking {
+        val startNano = System.nanoTime()
+        val timeoutMs = 300
+        val result = SocketReachabilityProber.probe("198.51.100.1", 50051, timeoutMs = timeoutMs)
+        val elapsedMs = (System.nanoTime() - startNano) / 1_000_000L
+
+        assertThat(result).isInstanceOf(PreFlightProbeResult.Unreachable::class.java)
+        // Verify total duration does not double or permit separate unbounded timeouts
+        assertThat(elapsedMs).isLessThan(timeoutMs.toLong() + 500L)
     }
 
     @Test

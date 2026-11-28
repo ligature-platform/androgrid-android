@@ -62,6 +62,24 @@ data class EnrollmentPayload(
     }
 
     /**
+     * Resolves the TLS authority (hostname/domain or IP) to be verified during TLS handshake.
+     * When clusterEndpoint specifies a hostname authority (e.g. cluster.internal), that hostname
+     * must be preserved as the TLS authority even when a direct IP is used for socket routing,
+     * preventing certificate Subject Alternative Name (SAN) verification failures.
+     *
+     * @return Hostname or IP string for TLS SNI and server certificate verification.
+     */
+    fun resolveTlsAuthority(): String {
+        val trimmed = clusterEndpoint.trim()
+        val colonIndex = trimmed.lastIndexOf(':')
+        return if (colonIndex > 0 && colonIndex < trimmed.length - 1) {
+            trimmed.substring(0, colonIndex).removePrefix("[").removeSuffix("]")
+        } else {
+            trimmed
+        }
+    }
+
+    /**
      * Checks if this pairing token has passed its expiration deadline.
      *
      * @param currentEpochSeconds Current Unix timestamp in seconds.
