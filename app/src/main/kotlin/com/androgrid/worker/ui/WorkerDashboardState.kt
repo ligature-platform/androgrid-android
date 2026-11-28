@@ -2,6 +2,7 @@ package com.androgrid.worker.ui
 
 import com.androgrid.worker.network.DiscoveredCluster
 import com.androgrid.worker.network.NetworkRoute
+import com.androgrid.worker.network.PreFlightProbeResult
 import com.androgrid.worker.telemetry.TaskLedgerEntry
 
 /**
@@ -27,7 +28,10 @@ data class WorkerDashboardState(
     val recentEntries: List<TaskLedgerEntry> = emptyList(),
     val statusBannerText: String = "Offline: Execution Paused",
     val discoveredClusters: List<DiscoveredCluster> = emptyList(),
-    val isConfigured: Boolean = false
+    val isConfigured: Boolean = false,
+    val probeResult: PreFlightProbeResult? = null,
+    val isProbing: Boolean = false,
+    val discoveryFallbackTriggered: Boolean = false
 ) {
     /**
      * Formats RAM in Gigabytes with 1 decimal place.

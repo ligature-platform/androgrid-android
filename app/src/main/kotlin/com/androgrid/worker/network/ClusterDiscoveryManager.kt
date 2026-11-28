@@ -18,6 +18,14 @@ sealed class PreFlightProbeResult {
         val message: String,
         val actionableAdvice: String
     ) : PreFlightProbeResult()
+
+    /** Pre-flight socket diagnostic unavailable on platform without direct IP or NSD address. */
+    data class DiagnosticUnavailable(
+        val host: String,
+        val port: Int,
+        val message: String,
+        val actionableAdvice: String
+    ) : PreFlightProbeResult()
 }
 
 /**

@@ -1,5 +1,7 @@
 package com.androgrid.worker.network
 
+import android.os.Build
+import android.os.CancellationSignal
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -27,11 +29,11 @@ import kotlin.coroutines.resume
  * by closing the underlying native socket via [suspendCancellableCoroutine] cancellation callback,
  * freeing carrier threads immediately without waiting for OS socket timeouts.
  *
- * API-28 Limitation Note:
- * On Android API 28 (Pie) and certain wireless access points, mDNS hostnames (.local) may fail
- * system DNS resolution if multicast DNS is filtered. When resolving hostnames fails with
- * [UnknownHostException], prober reports reachability failure with direct IPv4 fallback guidance
- * while preserving full TLS certificate verification.
+ * Platform DNS Resolution & API-28 Limitation:
+ * - Numeric IPv4 literals or NSD-resolved addresses connect directly via cancellable outbound sockets.
+ * - Ordinary hostnames on API 29+ use the platform DnsResolver with CancellationSignal.
+ * - Ordinary hostnames on API 28 with no numeric/NSD address return [PreFlightProbeResult.DiagnosticUnavailable],
+ *   preserving hostname enrollment and certificate verification without false unreachable errors.
  *
  * Traces to: [REQ-OP-001], [INV-001], [INV-002], Gate L-02
  */
@@ -43,7 +45,7 @@ object SocketReachabilityProber {
      * @param host Host IPv4 address or hostname to probe.
      * @param port TCP port to probe (must be between 1 and 65535).
      * @param timeoutMs Connection timeout in milliseconds (must be > 0, default 2000 ms).
-     * @return [PreFlightProbeResult.Reachable] on successful connection, or [PreFlightProbeResult.Unreachable].
+     * @return [PreFlightProbeResult.Reachable], [PreFlightProbeResult.Unreachable], or [PreFlightProbeResult.DiagnosticUnavailable].
      */
     suspend fun probe(
         host: String,
@@ -77,6 +79,82 @@ object SocketReachabilityProber {
             )
         }
 
+        // Fast-path: Numeric IPv4 literal constructed without DNS lookup
+        if (isIpv4Literal(host)) {
+            val addr = InetAddress.getByAddress(parseIpv4Bytes(host))
+            return connectOutboundSocket(addr, host, port, timeoutMs)
+        }
+
+        // Platform check: On API 28 (Pie), asynchronous DNS is unavailable without blocking JVM lookups
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return PreFlightProbeResult.DiagnosticUnavailable(
+                host = host,
+                port = port,
+                message = "Asynchronous hostname DNS pre-flight diagnostic is unavailable on Android API 28 without numeric IP or NSD address.",
+                actionableAdvice = "You can proceed directly with hostname enrollment, or specify an IPv4 address for reachability pre-flight verification."
+            )
+        }
+
+        // API 29+ (Android Q+): Platform DnsResolver with CancellationSignal
+        val resolvedAddr = resolveHostnameAsync(host, timeoutMs)
+            ?: return PreFlightProbeResult.Unreachable(
+                host = host,
+                port = port,
+                message = "Unknown host: cannot resolve $host",
+                actionableAdvice = "Cannot resolve hostname '$host'. Verify DNS/mDNS reachability or use a direct IPv4 address."
+            )
+
+        return connectOutboundSocket(resolvedAddr, host, port, timeoutMs)
+    }
+
+    private suspend fun resolveHostnameAsync(host: String, timeoutMs: Int): InetAddress? {
+        return try {
+            withTimeoutOrNull(timeoutMs.toLong()) {
+                suspendCancellableCoroutine { continuation ->
+                    val signal = CancellationSignal()
+                    continuation.invokeOnCancellation {
+                        signal.cancel()
+                    }
+                    try {
+                        android.net.DnsResolver.getInstance().query(
+                            null,
+                            host,
+                            android.net.DnsResolver.FLAG_EMPTY,
+                            { command -> command.run() },
+                            signal,
+                            object : android.net.DnsResolver.Callback<List<InetAddress>> {
+                                override fun onAnswer(answer: List<InetAddress>, rcode: Int) {
+                                    if (continuation.isActive) {
+                                        val ip = answer.firstOrNull { it is java.net.Inet4Address } ?: answer.firstOrNull()
+                                        continuation.resume(ip)
+                                    }
+                                }
+
+                                override fun onError(error: android.net.DnsResolver.DnsException) {
+                                    if (continuation.isActive) {
+                                        continuation.resume(null)
+                                    }
+                                }
+                            }
+                        )
+                    } catch (_: Throwable) {
+                        if (continuation.isActive) {
+                            continuation.resume(null)
+                        }
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private suspend fun connectOutboundSocket(
+        inetAddress: InetAddress,
+        host: String,
+        port: Int,
+        timeoutMs: Int
+    ): PreFlightProbeResult {
         val result = withTimeoutOrNull(timeoutMs.toLong() + 100L) {
             withContext(Dispatchers.IO) {
                 suspendCancellableCoroutine { continuation ->
@@ -89,14 +167,10 @@ object SocketReachabilityProber {
                     }
 
                     try {
-                        // If host is numeric IPv4 literal, construct InetSocketAddress without blocking DNS query
-                        val endpoint = if (isIpv4Literal(host)) {
-                            val addr = InetAddress.getByAddress(parseIpv4Bytes(host))
-                            InetSocketAddress(addr, port)
-                        } else {
-                            InetSocketAddress(host, port)
+                        val endpoint = InetSocketAddress(inetAddress, port)
+                        if (!continuation.isActive) {
+                            return@suspendCancellableCoroutine
                         }
-
                         socket.connect(endpoint, timeoutMs)
                         if (continuation.isActive) {
                             continuation.resume(PreFlightProbeResult.Reachable)
