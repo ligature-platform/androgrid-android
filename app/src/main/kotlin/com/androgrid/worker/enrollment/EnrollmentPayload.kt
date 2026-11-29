@@ -65,16 +65,18 @@ data class EnrollmentPayload(
             }
             if (trimmed.startsWith('[')) {
                 val closeBracket = trimmed.indexOf(']')
-                if (closeBracket > 0) {
-                    val host = trimmed.substring(1, closeBracket)
-                    val remainder = trimmed.substring(closeBracket + 1)
-                    val port = if (remainder.startsWith(':')) {
-                        remainder.removePrefix(":").toIntOrNull()?.takeIf { it in 1..65535 } ?: defaultPort
-                    } else {
-                        defaultPort
-                    }
-                    return Pair(host, port)
+                require(closeBracket > 0) { "Unclosed IPv6 bracket in endpoint: $raw" }
+                val host = trimmed.substring(1, closeBracket)
+                val remainder = trimmed.substring(closeBracket + 1)
+                val port = if (remainder.startsWith(':')) {
+                    remainder.removePrefix(":").toIntOrNull()?.takeIf { it in 1..65535 } ?: defaultPort
+                } else {
+                    defaultPort
                 }
+                return Pair(host, port)
+            }
+            if (trimmed.count { it == ':' } > 1) {
+                throw IllegalArgumentException("IPv6 endpoint literals must be enclosed in square brackets: $raw")
             }
             val colonIndex = trimmed.lastIndexOf(':')
             return if (colonIndex > 0 && colonIndex < trimmed.length - 1) {
@@ -89,6 +91,18 @@ data class EnrollmentPayload(
                 Pair(trimmed.removePrefix("[").removeSuffix("]"), defaultPort)
             }
         }
+
+        private fun isLocalOnlyEndpointHost(rawHost: String): Boolean {
+            val host = rawHost.trim().removeSurrounding("[", "]").lowercase()
+            if (host == "localhost" || host == "::1" ||
+                host == "::" || host == "0.0.0.0") {
+                return true
+            }
+            val octets = host.split('.')
+            return octets.size == 4 &&
+                octets.all { part -> part.toIntOrNull()?.let { it in 0..255 } == true } &&
+                octets[0].toIntOrNull() == 127
+        }
     }
 
     /**
@@ -102,6 +116,27 @@ data class EnrollmentPayload(
     }
 
     /**
+     * Selects the routable endpoint persisted after enrollment.
+     *
+     * Traces to: [REQ-OP-001], [INV-002], [NFR-SEC-001]
+     */
+    fun parseWorkerEndpoint(defaultPort: Int = 50051): Pair<String, Int> {
+        val canonical = parseCanonicalEndpoint(defaultPort)
+        if (!isLocalOnlyEndpointHost(canonical.first)) {
+            return canonical
+        }
+
+        require(!directIp.isNullOrBlank() && directPort != null) {
+            "A loopback or unspecified cluster endpoint requires a routable direct endpoint"
+        }
+        val direct = parseEndpoint(defaultPort)
+        require(!isLocalOnlyEndpointHost(direct.first)) {
+            "The direct endpoint must not be loopback or unspecified"
+        }
+        return direct
+    }
+
+    /**
      * Resolves host and port components, preferring directIp and directPort when present.
      *
      * @param defaultPort Default port if unspecified in endpoint string (defaults to 50051).
@@ -109,8 +144,7 @@ data class EnrollmentPayload(
      */
     fun parseEndpoint(defaultPort: Int = 50051): Pair<String, Int> {
         if (!directIp.isNullOrBlank() && directPort != null && directPort in 1..65535) {
-            val (parsedDirectHost, _) = parseEndpointDetails(directIp, directPort)
-            return Pair(parsedDirectHost, directPort)
+            return Pair(directIp.trim().removeSurrounding("[", "]"), directPort)
         }
         return parseCanonicalEndpoint(defaultPort)
     }

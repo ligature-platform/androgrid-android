@@ -213,7 +213,7 @@ class GrpcBootstrapEnrollmentClient(
         }
     }
 
-    private fun buildPinnedChannel(
+    internal fun buildPinnedChannel(
         host: String,
         port: Int,
         expectedFingerprintHex: String,

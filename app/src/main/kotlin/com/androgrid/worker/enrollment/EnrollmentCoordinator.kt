@@ -38,6 +38,12 @@ class EnrollmentCoordinator(
             return EnrollmentResult.Failure("Pairing token has expired before enrollment initiation")
         }
 
+        val workerEndpoint = try {
+            payload.parseWorkerEndpoint()
+        } catch (e: IllegalArgumentException) {
+            return EnrollmentResult.Failure(e.message ?: "Invalid worker endpoint")
+        }
+
         val effectiveNodeId = payload.nodeId?.takeIf { it.isNotBlank() } ?: defaultNodeId
 
         // Step 1: Generate on-device key pair inside KeyStore
@@ -65,16 +71,14 @@ class EnrollmentCoordinator(
                     keyProvider.installCertificateChain(keyAlias, result.clientCertPem, result.caCertPem)
 
                     // Step 5: Update cluster settings repository
-                    // Preserve the canonical hostname through saved configuration so subsequent worker
-                    // operations (SyncNodeState, RegisterNode, artifact downloads) verify TLS against
-                    // the canonical hostname authority.
-                    val (canonicalHost, canonicalPort) = payload.parseCanonicalEndpoint()
-                    val (_, connectPort) = payload.parseEndpoint()
-                    val effectivePort = if (canonicalPort != 50051) canonicalPort else connectPort
-                    if (effectivePort == 443) {
-                        settingsRepository.updateCellularEndpoint(canonicalHost, effectivePort)
+                    // Preserve the worker endpoint through saved configuration so subsequent worker
+                    // operations (SyncNodeState, RegisterNode, artifact downloads) connect to the correct
+                    // host authority.
+                    val (workerHost, workerPort) = workerEndpoint
+                    if (workerPort == 443) {
+                        settingsRepository.updateCellularEndpoint(workerHost, workerPort)
                     } else {
-                        settingsRepository.updateWifiEndpoint(canonicalHost, effectivePort)
+                        settingsRepository.updateWifiEndpoint(workerHost, workerPort)
                     }
 
                     // For clientKeyPem, anchor it to KeyStore alias and reset lifecycle state atomically

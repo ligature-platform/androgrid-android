@@ -258,4 +258,79 @@ class EnrollmentPayloadTest {
         assertThat(host).isEqualTo("10.100.102.6")
         assertThat(port).isEqualTo(50051)
     }
+
+    @Test
+    fun parseWorkerEndpoint_canonicalNonLoopback_usesCanonical() {
+        val payload = EnrollmentPayload(
+            clusterEndpoint = "androgrid.local:50051",
+            caFingerprint = validSha256Fingerprint,
+            pairingToken = "tok-1",
+            directIp = "10.100.102.6",
+            directPort = 50051
+        )
+        val (host, port) = payload.parseWorkerEndpoint()
+        assertThat(host).isEqualTo("androgrid.local")
+        assertThat(port).isEqualTo(50051)
+    }
+
+    @Test
+    fun parseWorkerEndpoint_canonicalLoopback_fallsBackToDirectIp() {
+        val payload = EnrollmentPayload(
+            clusterEndpoint = "127.0.0.1:50051",
+            caFingerprint = validSha256Fingerprint,
+            pairingToken = "tok-2",
+            directIp = "10.100.102.6",
+            directPort = 50051
+        )
+        val (host, port) = payload.parseWorkerEndpoint()
+        assertThat(host).isEqualTo("10.100.102.6")
+        assertThat(port).isEqualTo(50051)
+    }
+
+    @Test
+    fun parseWorkerEndpoint_canonicalLocalhost_fallsBackToDirectIp() {
+        val payload = EnrollmentPayload(
+            clusterEndpoint = "localhost:50051",
+            caFingerprint = validSha256Fingerprint,
+            pairingToken = "tok-3",
+            directIp = "10.100.102.6",
+            directPort = 50051
+        )
+        val (host, port) = payload.parseWorkerEndpoint()
+        assertThat(host).isEqualTo("10.100.102.6")
+        assertThat(port).isEqualTo(50051)
+    }
+
+    @Test
+    fun parseWorkerEndpoint_canonicalIpv6Loopback_fallsBackToDirectIp() {
+        val payload = EnrollmentPayload(
+            clusterEndpoint = "[::1]:50051",
+            caFingerprint = validSha256Fingerprint,
+            pairingToken = "tok-4",
+            directIp = "10.100.102.6",
+            directPort = 50051
+        )
+        val (host, port) = payload.parseWorkerEndpoint()
+        assertThat(host).isEqualTo("10.100.102.6")
+        assertThat(port).isEqualTo(50051)
+    }
+
+    @Test
+    fun parseWorkerEndpoint_loopbackWithoutDirectIp_fails() {
+        val payload = EnrollmentPayload(
+            clusterEndpoint = "127.0.0.1:50051",
+            caFingerprint = validSha256Fingerprint,
+            pairingToken = "tok-5"
+        )
+        assertThrows(IllegalArgumentException::class.java) {
+            payload.parseWorkerEndpoint()
+        }
+    }
+
+    @Test
+    fun parseEndpoint_unbracketedIpv6_rejected() {
+        assertThrows(IllegalArgumentException::class.java) {
+            EnrollmentPayload.parseEndpointDetails("2001:db8::1:50051")
+        }
+    }
 }

@@ -67,6 +67,30 @@ class SocketReachabilityProberTest {
     }
 
     @Test
+    fun probe_numericIpLiteral_bypassesDnsResolution() = runBlocking {
+        var dnsCalled = false
+        SocketReachabilityProber.dnsResolverOverride = { _, _ ->
+            dnsCalled = true
+            throw AssertionError("DNS must not be called for numeric IP literals")
+        }
+        val server = ServerSocket(0)
+        val port = server.localPort
+        try {
+            val resultIpv4 = SocketReachabilityProber.probe("127.0.0.1", port, timeoutMs = 500)
+            assertThat(resultIpv4).isInstanceOf(PreFlightProbeResult.Reachable::class.java)
+            assertThat(dnsCalled).isFalse()
+
+            val resultIpv6 = SocketReachabilityProber.probe("::1", port, timeoutMs = 500)
+            assertThat(dnsCalled).isFalse()
+
+            val resultBracketedIpv6 = SocketReachabilityProber.probe("[::1]", port, timeoutMs = 500)
+            assertThat(dnsCalled).isFalse()
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
     fun probe_numericIpv6_doesNotInvokeDnsResolution() = runBlocking {
         // Assert isNumericIp directly classifies numeric IPv6 literal without hostname lookup
         assertThat(SocketReachabilityProber.isNumericIp("::1")).isTrue()

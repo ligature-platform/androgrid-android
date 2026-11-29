@@ -188,4 +188,79 @@ class EnrollmentCoordinatorTest {
         // Repository remains unconfigured
         assertThat(repository.getSettings().hasMtlsCredentials).isFalse()
     }
+
+    @Test
+    fun executeEnrollment_loopbackClusterEndpointWithDirectIp_persistsDirectIp() = runBlocking {
+        val fakeClient = object : BootstrapEnrollmentClient {
+            override suspend fun enroll(
+                payload: EnrollmentPayload,
+                csrPem: String,
+                effectiveNodeId: String
+            ): EnrollmentResult {
+                return EnrollmentResult.Success(
+                    clientCertPem = testClientCertPem,
+                    caCertPem = testCaCertPem
+                )
+            }
+        }
+
+        val coordinator = EnrollmentCoordinator(
+            keyProvider = keyProvider,
+            enrollmentClient = fakeClient,
+            settingsRepository = repository,
+            keyAlias = keyAlias
+        )
+
+        val payload = EnrollmentPayload(
+            clusterEndpoint = "127.0.0.1:50051",
+            caFingerprint = validFingerprint,
+            pairingToken = "token-loopback-direct",
+            nodeId = "worker_node",
+            directIp = "10.100.102.6",
+            directPort = 50051
+        )
+
+        val result = coordinator.executeEnrollment(payload, defaultNodeId)
+
+        assertThat(result).isInstanceOf(EnrollmentResult.Success::class.java)
+        val updatedSettings = repository.getSettings()
+        assertThat(updatedSettings.wifiHost).isEqualTo("10.100.102.6")
+        assertThat(updatedSettings.wifiPort).isEqualTo(50051)
+    }
+
+    @Test
+    fun executeEnrollment_loopbackWithoutDirectIp_failsBeforeKeyGeneration() = runBlocking {
+        var clientInvoked = false
+        val fakeClient = object : BootstrapEnrollmentClient {
+            override suspend fun enroll(
+                payload: EnrollmentPayload,
+                csrPem: String,
+                effectiveNodeId: String
+            ): EnrollmentResult {
+                clientInvoked = true
+                return EnrollmentResult.Failure("Should not be called")
+            }
+        }
+
+        val coordinator = EnrollmentCoordinator(
+            keyProvider = keyProvider,
+            enrollmentClient = fakeClient,
+            settingsRepository = repository,
+            keyAlias = keyAlias
+        )
+
+        val payload = EnrollmentPayload(
+            clusterEndpoint = "127.0.0.1:50051",
+            caFingerprint = validFingerprint,
+            pairingToken = "token-loopback-nodirect"
+        )
+
+        val result = coordinator.executeEnrollment(payload, defaultNodeId)
+
+        assertThat(result).isInstanceOf(EnrollmentResult.Failure::class.java)
+        val failure = result as EnrollmentResult.Failure
+        assertThat(failure.errorMessage).contains("routable direct endpoint")
+        assertThat(clientInvoked).isFalse()
+        assertThat(keyProvider.isEnrolled(keyAlias)).isFalse()
+    }
 }
