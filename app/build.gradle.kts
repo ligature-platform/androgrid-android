@@ -15,8 +15,8 @@ android {
         applicationId = "com.androgrid.worker"
         minSdk = 28
         targetSdk = 34
-        versionCode = 5
-        versionName = "0.0.1-alpha.5"
+        versionCode = 6
+        versionName = "0.0.1-alpha.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -139,6 +139,7 @@ dependencies {
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     testImplementation("io.grpc:grpc-testing:1.64.0")
     testImplementation("io.grpc:grpc-inprocess:1.64.0")
+    testImplementation("io.grpc:grpc-netty-shaded:1.64.0")
 
     androidTestImplementation("androidx.test.ext:junit:1.1.5")
     androidTestImplementation("androidx.test:runner:1.5.2")

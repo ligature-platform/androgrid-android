@@ -93,6 +93,7 @@ class WorkerDashboardViewModelTest {
 
     @After
     fun tearDown() {
+        testDispatcher.scheduler.advanceUntilIdle()
         Dispatchers.resetMain()
     }
 
@@ -514,5 +515,201 @@ class WorkerDashboardViewModelTest {
         viewModel.onUiStarted()
         testScheduler.advanceUntilIdle()
         assertThat(fakeDiscovery.startCalls.get()).isEqualTo(2)
+    }
+
+    @Test
+    fun testConfirmAndExecute_validatesTargetIdentityAndGeneration() = runTest {
+        val routeFlow = MutableStateFlow<NetworkRoute>(NetworkRoute.LanConnected(isMetered = false))
+        val fakeDiscovery = FakeClusterDiscoveryManager()
+        val coordinator = WorkerLifecycleCoordinator(routeFlow, RecordingServiceController(), RecordingWorkScheduler())
+        val repo = InMemoryClusterSettingsRepository()
+
+        val viewModel = WorkerDashboardViewModel(
+            nodeId = "node_confirm_test",
+            routeFlow = routeFlow,
+            capabilityProvider = DeviceCapabilityProvider(FakeRootChecker(), FakeSystemInfo()),
+            batteryProvider = FakeBatteryProvider(),
+            coordinator = coordinator,
+            discoveryManager = fakeDiscovery,
+            settingsRepository = repo
+        )
+        testScheduler.advanceUntilIdle()
+
+        // Trigger probe to create active probe with generation 1
+        viewModel.submitProbe("127.0.0.1", 50051, timeoutMs = 50)
+        testScheduler.advanceUntilIdle()
+
+        val active = viewModel.uiState.value.activeProbe
+        assertThat(active).isNotNull()
+        assertThat(active!!.targetHost).isEqualTo("127.0.0.1")
+        assertThat(active.targetPort).isEqualTo(50051)
+        val expectedGen = active.generation
+
+        var executed = false
+        // Valid execution: matching generation and target
+        val confirmed = viewModel.confirmAndExecute(expectedGen, "127.0.0.1", 50051) {
+            executed = true
+        }
+        assertThat(confirmed).isTrue()
+        assertThat(executed).isTrue()
+
+        // Invalid execution 1: obsolete generation
+        var executedObsolete = false
+        val confirmedObsolete = viewModel.confirmAndExecute(expectedGen - 1, "127.0.0.1", 50051) {
+            executedObsolete = true
+        }
+        assertThat(confirmedObsolete).isFalse()
+        assertThat(executedObsolete).isFalse()
+
+        // Invalid execution 2: mismatched host/port target
+        var executedWrongTarget = false
+        val confirmedWrongTarget = viewModel.confirmAndExecute(expectedGen, "127.0.0.1", 50052) {
+            executedWrongTarget = true
+        }
+        assertThat(confirmedWrongTarget).isFalse()
+        assertThat(executedWrongTarget).isFalse()
+    }
+
+    @Test
+    fun testOnUiStopped_cancelsActiveProbeAndInvalidatesState() = runTest {
+        val routeFlow = MutableStateFlow<NetworkRoute>(NetworkRoute.LanConnected(isMetered = false))
+        val fakeDiscovery = FakeClusterDiscoveryManager()
+        val coordinator = WorkerLifecycleCoordinator(routeFlow, RecordingServiceController(), RecordingWorkScheduler())
+        val repo = InMemoryClusterSettingsRepository()
+
+        val viewModel = WorkerDashboardViewModel(
+            nodeId = "node_stop_test",
+            routeFlow = routeFlow,
+            capabilityProvider = DeviceCapabilityProvider(FakeRootChecker(), FakeSystemInfo()),
+            batteryProvider = FakeBatteryProvider(),
+            coordinator = coordinator,
+            discoveryManager = fakeDiscovery,
+            settingsRepository = repo
+        )
+        testScheduler.advanceUntilIdle()
+
+        viewModel.submitProbe("127.0.0.1", 50051, timeoutMs = 50)
+        testScheduler.advanceUntilIdle()
+        assertThat(viewModel.uiState.value.activeProbe).isNotNull()
+
+        // Stopping UI cancels active probe and invalidates state
+        viewModel.onUiStopped()
+        testScheduler.advanceUntilIdle()
+
+        val activeAfterStop = viewModel.uiState.value.activeProbe
+        assertThat(activeAfterStop).isNull()
+    }
+
+    @Test
+    fun testRouteChange_incrementsSessionEpochAndInvalidatesProbes() = runTest {
+        val routeFlow = MutableStateFlow<NetworkRoute>(NetworkRoute.LanConnected(isMetered = false))
+        val fakeDiscovery = FakeClusterDiscoveryManager()
+        val coordinator = WorkerLifecycleCoordinator(routeFlow, RecordingServiceController(), RecordingWorkScheduler())
+        val repo = InMemoryClusterSettingsRepository()
+
+        val viewModel = WorkerDashboardViewModel(
+            nodeId = "node_epoch_test",
+            routeFlow = routeFlow,
+            capabilityProvider = DeviceCapabilityProvider(FakeRootChecker(), FakeSystemInfo()),
+            batteryProvider = FakeBatteryProvider(),
+            coordinator = coordinator,
+            discoveryManager = fakeDiscovery,
+            settingsRepository = repo
+        )
+        testScheduler.advanceUntilIdle()
+
+        val initialEpoch = viewModel.uiState.value.networkSessionEpoch
+
+        // Transition from Wi-Fi LAN to Cellular WAN
+        routeFlow.value = NetworkRoute.CellularWan(isMetered = true)
+        testScheduler.advanceUntilIdle()
+
+        val newEpoch = viewModel.uiState.value.networkSessionEpoch
+        assertThat(newEpoch).isGreaterThan(initialEpoch)
+        assertThat(viewModel.uiState.value.activeProbe).isNull()
+    }
+
+    @Test
+    fun testNetworkHandover_sameRouteTypeDifferentNetwork_incrementsEpochAndInvalidatesProbes() = runTest {
+        val routeFlow = MutableStateFlow<NetworkRoute>(NetworkRoute.LanConnected(isMetered = false, networkId = "net-100"))
+        val fakeDiscovery = FakeClusterDiscoveryManager()
+        val coordinator = WorkerLifecycleCoordinator(routeFlow, RecordingServiceController(), RecordingWorkScheduler())
+        val repo = InMemoryClusterSettingsRepository()
+
+        val viewModel = WorkerDashboardViewModel(
+            nodeId = "node_handover_test",
+            routeFlow = routeFlow,
+            capabilityProvider = DeviceCapabilityProvider(FakeRootChecker(), FakeSystemInfo()),
+            batteryProvider = FakeBatteryProvider(),
+            coordinator = coordinator,
+            discoveryManager = fakeDiscovery,
+            settingsRepository = repo
+        )
+        testScheduler.advanceUntilIdle()
+
+        val oldGen = viewModel.submitProbe("127.0.0.1", 50051, timeoutMs = 50)
+        testScheduler.advanceUntilIdle()
+
+        val oldEpoch = viewModel.uiState.value.networkSessionEpoch
+
+        // Transition to a different Wi-Fi network with identical LanConnected(false) classification
+        routeFlow.value = NetworkRoute.LanConnected(isMetered = false, networkId = "net-200")
+        testScheduler.advanceUntilIdle()
+
+        val newEpoch = viewModel.uiState.value.networkSessionEpoch
+        assertThat(newEpoch).isGreaterThan(oldEpoch)
+        assertThat(viewModel.uiState.value.activeProbe).isNull()
+
+        // Old confirmation action with old generation is rejected
+        var executedOld = false
+        val confirmedOld = viewModel.confirmAndExecute(oldGen, "127.0.0.1", 50051) {
+            executedOld = true
+        }
+        assertThat(confirmedOld).isFalse()
+        assertThat(executedOld).isFalse()
+
+        // New probe on new network succeeds and can be confirmed
+        val currentGen = viewModel.submitProbe("127.0.0.1", 50051, timeoutMs = 50)
+        testScheduler.advanceUntilIdle()
+
+        var executedNew = false
+        val confirmedNew = viewModel.confirmAndExecute(currentGen, "127.0.0.1", 50051) {
+            executedNew = true
+        }
+        assertThat(confirmedNew).isTrue()
+        assertThat(executedNew).isTrue()
+    }
+
+    @Test
+    fun testOnUiStopped_delayedProbeRejection() = runTest {
+        val routeFlow = MutableStateFlow<NetworkRoute>(NetworkRoute.LanConnected(isMetered = false))
+        val fakeDiscovery = FakeClusterDiscoveryManager()
+        val coordinator = WorkerLifecycleCoordinator(routeFlow, RecordingServiceController(), RecordingWorkScheduler())
+        val repo = InMemoryClusterSettingsRepository()
+
+        val viewModel = WorkerDashboardViewModel(
+            nodeId = "node_delayed_test",
+            routeFlow = routeFlow,
+            capabilityProvider = DeviceCapabilityProvider(FakeRootChecker(), FakeSystemInfo()),
+            batteryProvider = FakeBatteryProvider(),
+            coordinator = coordinator,
+            discoveryManager = fakeDiscovery,
+            settingsRepository = repo
+        )
+        testScheduler.advanceUntilIdle()
+
+        val probeGen = viewModel.submitProbe("127.0.0.1", 50051, timeoutMs = 50)
+
+        // Stop UI
+        viewModel.onUiStopped()
+        testScheduler.advanceUntilIdle()
+
+        // Late confirmation must be rejected
+        var executed = false
+        val confirmed = viewModel.confirmAndExecute(probeGen, "127.0.0.1", 50051) {
+            executed = true
+        }
+        assertThat(confirmed).isFalse()
+        assertThat(executed).isFalse()
     }
 }

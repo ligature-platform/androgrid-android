@@ -82,11 +82,12 @@ class GrpcBootstrapEnrollmentClient(
         }
 
         val (host, port) = payload.parseEndpoint()
+        val tlsAuthority = payload.resolveTlsAuthority()
         var customChannel: ManagedChannel? = null
         val channel = if (channelProvider != null) {
             channelProvider.invoke(host, port)
         } else {
-            val created = buildPinnedChannel(host, port, payload.caFingerprint)
+            val created = buildPinnedChannel(host, port, payload.caFingerprint, tlsAuthority)
             customChannel = created
             created
         }
@@ -212,7 +213,12 @@ class GrpcBootstrapEnrollmentClient(
         }
     }
 
-    private fun buildPinnedChannel(host: String, port: Int, expectedFingerprintHex: String): ManagedChannel {
+    internal fun buildPinnedChannel(
+        host: String,
+        port: Int,
+        expectedFingerprintHex: String,
+        tlsAuthority: String = host
+    ): ManagedChannel {
         val pinningTrustManager = createPinningTrustManager(expectedFingerprintHex)
 
         val sslContext = MtlsContext.createSslContext().apply {
@@ -226,7 +232,7 @@ class GrpcBootstrapEnrollmentClient(
                 MtlsContext.TLS_13_VERSIONS,
                 MtlsContext.TLS_13_CIPHERS
             )
-            .overrideAuthority(host)
+            .overrideAuthority(tlsAuthority)
             .build()
     }
 }

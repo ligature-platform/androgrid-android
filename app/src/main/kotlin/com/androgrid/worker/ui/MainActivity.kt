@@ -51,7 +51,9 @@ import com.androgrid.worker.network.DiscoveredCluster
 import com.androgrid.worker.network.NetworkRoute
 import com.androgrid.worker.network.NetworkRouteMonitor
 import com.androgrid.worker.network.NsdClusterDiscoveryManager
+import com.androgrid.worker.network.PreFlightProbeResult
 import com.androgrid.worker.network.SharedPreferencesClusterSettingsRepository
+import com.androgrid.worker.network.SocketReachabilityProber
 import com.androgrid.worker.service.AndroidServiceController
 import com.androgrid.worker.service.AndroidWorkScheduler
 import com.androgrid.worker.service.WorkerLifecycleCoordinator
@@ -86,6 +88,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var recentLedgerView: TextView
     private lateinit var toggleButton: Button
     private lateinit var scanEnrollmentButton: Button
+    internal lateinit var manualEndpointButton: Button
     private lateinit var settingsButton: Button
 
     private val qrScanLauncher = registerForActivityResult(
@@ -181,12 +184,70 @@ class MainActivity : ComponentActivity() {
 
     internal fun handleScannedQrPayload(rawContent: String) {
         lifecycleScope.launch {
-            val repo = settingsRepository ?: SharedPreferencesClusterSettingsRepository.getInstance(applicationContext)
             try {
                 val payload = EnrollmentPayloadParser.parse(rawContent)
-                val coordinator = EnrollmentCoordinator(
-                    settingsRepository = repo
-                )
+                val (host, port) = payload.parseEndpoint()
+
+                // Non-blocking pre-flight reachability check delegated to ViewModel [REQ-OP-001], Gate L-02
+                viewModel.submitProbe(host, port, timeoutMs = 2500) { probeResult, generation ->
+                    when (probeResult) {
+                        is PreFlightProbeResult.Reachable -> {
+                            viewModel.confirmAndExecute(generation, host, port) {
+                                executeEnrollmentPayload(payload)
+                            }
+                        }
+                        is PreFlightProbeResult.Unreachable -> {
+                            if (!isFinishing && !isDestroyed) {
+                                AlertDialog.Builder(this@MainActivity)
+                                    .setTitle("Cluster Pre-Flight Check Failed")
+                                    .setMessage(
+                                        "Target: $host:$port\n\n" +
+                                        "${probeResult.message}\n\n" +
+                                        "Actionable Guidance:\n" +
+                                        "${probeResult.actionableAdvice}\n\n" +
+                                        "Do you wish to proceed with enrollment anyway?"
+                                    )
+                                    .setPositiveButton("Proceed") { _, _ ->
+                                        viewModel.confirmAndExecute(generation, host, port) {
+                                            executeEnrollmentPayload(payload)
+                                        }
+                                    }
+                                    .setNegativeButton("Cancel", null)
+                                    .show()
+                            }
+                        }
+                        is PreFlightProbeResult.DiagnosticUnavailable -> {
+                            if (!isFinishing && !isDestroyed) {
+                                AlertDialog.Builder(this@MainActivity)
+                                    .setTitle("Pre-Flight Diagnostic Unavailable")
+                                    .setMessage(
+                                        "Target: $host:$port\n\n" +
+                                        "${probeResult.message}\n\n" +
+                                        "${probeResult.actionableAdvice}\n\n" +
+                                        "Do you wish to proceed with enrollment anyway?"
+                                    )
+                                    .setPositiveButton("Proceed") { _, _ ->
+                                        viewModel.confirmAndExecute(generation, host, port) {
+                                            executeEnrollmentPayload(payload)
+                                        }
+                                    }
+                                    .setNegativeButton("Cancel", null)
+                                    .show()
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Toast.makeText(this@MainActivity, "Invalid QR payload: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    internal fun executeEnrollmentPayload(payload: EnrollmentPayload) {
+        lifecycleScope.launch {
+            val repo = settingsRepository ?: SharedPreferencesClusterSettingsRepository.getInstance(applicationContext)
+            try {
+                val coordinator = EnrollmentCoordinator(settingsRepository = repo)
                 val nodeId = viewModel.uiState.value.nodeId
                 val result = coordinator.executeEnrollment(payload, nodeId)
 
@@ -200,7 +261,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             } catch (e: Exception) {
-                Toast.makeText(this@MainActivity, "Invalid QR payload: ${e.message}", Toast.LENGTH_LONG).show()
+                Toast.makeText(this@MainActivity, "Enrollment error: ${e.message}", Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -213,8 +274,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        participationController?.onUiStopped()
         viewModel.onUiStopped()
+        viewModel.cancelProbe()
+        participationController?.onUiStopped()
     }
 
     private fun initDependencies() {
@@ -349,6 +411,23 @@ class MainActivity : ComponentActivity() {
         }
         rootLayout.addView(scanEnrollmentButton, scanParams)
 
+        manualEndpointButton = Button(this).apply {
+            text = "Manual Endpoint Connect"
+            textSize = 15f
+            setBackgroundColor(Color.parseColor("#37474F")) // Slate gray
+            setTextColor(Color.WHITE)
+            setOnClickListener {
+                showManualEndpointDialog()
+            }
+        }
+        val manualParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            setMargins(0, 16, 0, 0)
+        }
+        rootLayout.addView(manualEndpointButton, manualParams)
+
         toggleButton = Button(this).apply {
             text = "Start Compute Participation"
             textSize = 16f
@@ -462,7 +541,35 @@ class MainActivity : ComponentActivity() {
 
         if (cluster != null && isUnconfigured) {
             discoveryCardView.visibility = View.VISIBLE
-            discoveryDetailsView.text = "Host: ${cluster.endpoint()} (Cluster: ${cluster.clusterName})"
+            val activeProbe = state.activeProbe
+            // Associate probe result with discovered cluster strictly when target matches
+            val probe = if (activeProbe != null &&
+                activeProbe.targetHost == cluster.host &&
+                activeProbe.targetPort == cluster.port
+            ) {
+                activeProbe.result
+            } else {
+                null
+            }
+
+            if (probe is PreFlightProbeResult.Unreachable) {
+                discoveryDetailsView.text = "Host: ${cluster.endpoint()} (Cluster: ${cluster.clusterName})\n⚠️ Reachability Warning: ${probe.actionableAdvice}"
+                discoveryDetailsView.setTextColor(Color.parseColor("#FFCC80"))
+            } else if (probe is PreFlightProbeResult.DiagnosticUnavailable) {
+                discoveryDetailsView.text = "Host: ${cluster.endpoint()} (Cluster: ${cluster.clusterName})\nℹ️ Diagnostic Note: ${probe.actionableAdvice}"
+                discoveryDetailsView.setTextColor(Color.parseColor("#80D8FF"))
+            } else {
+                discoveryDetailsView.text = "Host: ${cluster.endpoint()} (Cluster: ${cluster.clusterName})"
+                discoveryDetailsView.setTextColor(Color.WHITE)
+            }
+        } else if (isUnconfigured) {
+            if (state.discoveryFallbackTriggered) {
+                discoveryCardView.visibility = View.VISIBLE
+                discoveryDetailsView.text = "No cluster detected on local Wi-Fi.\nPlease tap 'Manual Endpoint Connect' or 'Scan Enrollment QR Code'."
+                discoveryDetailsView.setTextColor(Color.parseColor("#FFCC80"))
+            } else {
+                discoveryCardView.visibility = View.GONE
+            }
         } else {
             discoveryCardView.visibility = View.GONE
         }
@@ -479,19 +586,21 @@ class MainActivity : ComponentActivity() {
 
     private fun promptPairingDialog(cluster: DiscoveredCluster) {
         if (cluster.caFingerprint.isBlank()) {
-            AlertDialog.Builder(this)
-                .setTitle("AndroGrid Cluster Detected")
-                .setMessage(
-                    "Host: ${cluster.endpoint()} (Cluster: ${cluster.clusterName})\n\n" +
-                    "Warning: This cluster advertises no CA fingerprint.\n\n" +
-                    "Zero-config pairing is blocked to prevent MITM interception. Please use QR scan or configure credentials manually."
-                )
-                .setNeutralButton("Scan QR") { _, _ ->
-                    val intent = Intent(this@MainActivity, QrScannerActivity::class.java)
-                    qrScanLauncher.launch(intent)
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
+            if (!isFinishing && !isDestroyed) {
+                AlertDialog.Builder(this)
+                    .setTitle("AndroGrid Cluster Detected")
+                    .setMessage(
+                        "Host: ${cluster.endpoint()} (Cluster: ${cluster.clusterName})\n\n" +
+                        "Warning: This cluster advertises no CA fingerprint.\n\n" +
+                        "Zero-config pairing is blocked to prevent MITM interception. Please use QR scan or configure credentials manually."
+                    )
+                    .setNeutralButton("Scan QR") { _, _ ->
+                        val intent = Intent(this@MainActivity, QrScannerActivity::class.java)
+                        qrScanLauncher.launch(intent)
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
             return
         }
 
@@ -505,7 +614,7 @@ class MainActivity : ComponentActivity() {
             setPadding(24, 20, 24, 20)
         }
 
-        AlertDialog.Builder(this)
+        val dialog = AlertDialog.Builder(this)
             .setTitle("AndroGrid Cluster Detected")
             .setMessage(
                 "Host: ${cluster.endpoint()} (Cluster: ${cluster.clusterName})\n\n" +
@@ -517,7 +626,54 @@ class MainActivity : ComponentActivity() {
             .setPositiveButton("Connect & Pair") { _, _ ->
                 val token = input.text.toString().trim()
                 if (token.isNotBlank()) {
-                    executeEnrollmentWithToken(cluster, token)
+                    viewModel.submitProbe(cluster.host, cluster.port, timeoutMs = 2500) { probe, generation ->
+                        when (probe) {
+                            is PreFlightProbeResult.Reachable -> {
+                                viewModel.confirmAndExecute(generation, cluster.host, cluster.port) {
+                                    executeEnrollmentWithToken(cluster, token)
+                                }
+                            }
+                            is PreFlightProbeResult.Unreachable -> {
+                                if (!isFinishing && !isDestroyed) {
+                                    AlertDialog.Builder(this@MainActivity)
+                                        .setTitle("Cluster Pre-Flight Check Failed")
+                                        .setMessage(
+                                            "Target: ${cluster.endpoint()}\n\n" +
+                                            "${probe.message}\n\n" +
+                                            "Actionable Guidance:\n" +
+                                            "${probe.actionableAdvice}\n\n" +
+                                            "Do you wish to proceed with enrollment anyway?"
+                                        )
+                                        .setPositiveButton("Proceed") { _, _ ->
+                                            viewModel.confirmAndExecute(generation, cluster.host, cluster.port) {
+                                                executeEnrollmentWithToken(cluster, token)
+                                            }
+                                        }
+                                        .setNegativeButton("Cancel", null)
+                                        .show()
+                                }
+                            }
+                            is PreFlightProbeResult.DiagnosticUnavailable -> {
+                                if (!isFinishing && !isDestroyed) {
+                                    AlertDialog.Builder(this@MainActivity)
+                                        .setTitle("Pre-Flight Diagnostic Unavailable")
+                                        .setMessage(
+                                            "Target: ${cluster.endpoint()}\n\n" +
+                                            "${probe.message}\n\n" +
+                                            "${probe.actionableAdvice}\n\n" +
+                                            "Do you wish to proceed with pairing anyway?"
+                                        )
+                                        .setPositiveButton("Proceed") { _, _ ->
+                                            viewModel.confirmAndExecute(generation, cluster.host, cluster.port) {
+                                                executeEnrollmentWithToken(cluster, token)
+                                            }
+                                        }
+                                        .setNegativeButton("Cancel", null)
+                                        .show()
+                                }
+                            }
+                        }
+                    }
                 } else {
                     Toast.makeText(this, "Pairing token cannot be empty", Toast.LENGTH_SHORT).show()
                 }
@@ -527,7 +683,195 @@ class MainActivity : ComponentActivity() {
                 qrScanLauncher.launch(intent)
             }
             .setNegativeButton("Cancel", null)
-            .show()
+            .create()
+
+        if (!isFinishing && !isDestroyed) {
+            dialog.show()
+        }
+    }
+
+    internal fun showManualEndpointDialog() {
+        val repo = settingsRepository ?: SharedPreferencesClusterSettingsRepository.getInstance(applicationContext)
+        val currentSettings = repo.getSettings()
+
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 32, 48, 16)
+        }
+
+        val hostInput = EditText(this).apply {
+            hint = "Host IP or Hostname (e.g. 10.100.102.6)"
+            setText(if (currentSettings.wifiHost != "127.0.0.1") currentSettings.wifiHost else "")
+            inputType = InputType.TYPE_CLASS_TEXT
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#888888"))
+        }
+        val portInput = EditText(this).apply {
+            hint = "gRPC Port (default: 50051)"
+            setText(currentSettings.wifiPort.toString())
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#888888"))
+        }
+        val tokenInput = EditText(this).apply {
+            hint = "Pairing Token (optional if enrolled)"
+            inputType = InputType.TYPE_CLASS_TEXT
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#888888"))
+        }
+        val caInput = EditText(this).apply {
+            hint = "CA Fingerprint (64 hex characters, optional)"
+            inputType = InputType.TYPE_CLASS_TEXT
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#888888"))
+        }
+
+        layout.addView(TextView(this).apply { text = "Host Address:"; setTextColor(Color.LTGRAY) })
+        layout.addView(hostInput)
+        layout.addView(TextView(this).apply { text = "Port:"; setTextColor(Color.LTGRAY) })
+        layout.addView(portInput)
+        layout.addView(TextView(this).apply { text = "Pairing Token:"; setTextColor(Color.LTGRAY) })
+        layout.addView(tokenInput)
+        layout.addView(TextView(this).apply { text = "CA Fingerprint:"; setTextColor(Color.LTGRAY) })
+        layout.addView(caInput)
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Manual Cluster Endpoint Fallback")
+            .setView(layout)
+            .setPositiveButton("Probe & Connect") { _, _ ->
+                val host = hostInput.text.toString().trim()
+                val portStr = portInput.text.toString().trim()
+                val port = portStr.toIntOrNull()
+                val token = tokenInput.text.toString().trim()
+                val ca = caInput.text.toString().trim()
+
+                if (host.isBlank()) {
+                    Toast.makeText(this, "Host address cannot be empty", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+
+                if (port == null || port !in 1..65535) {
+                    Toast.makeText(this, "Port must be a valid number between 1 and 65535", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+
+                viewModel.submitProbe(host, port, timeoutMs = 2500) { probeResult, generation ->
+                    when (probeResult) {
+                        is PreFlightProbeResult.Reachable -> {
+                            viewModel.confirmAndExecute(generation, host, port) {
+                                Toast.makeText(this@MainActivity, "Host $host:$port is reachable!", Toast.LENGTH_SHORT).show()
+                                applyManualSettings(host, port, token, ca)
+                            }
+                        }
+                        is PreFlightProbeResult.Unreachable -> {
+                            if (!isFinishing && !isDestroyed) {
+                                AlertDialog.Builder(this@MainActivity)
+                                    .setTitle("Pre-Flight Check Failed")
+                                    .setMessage(
+                                        "Target: $host:$port\n\n" +
+                                        "${probeResult.message}\n\n" +
+                                        "Actionable Guidance:\n" +
+                                        "${probeResult.actionableAdvice}\n\n" +
+                                        "Do you want to proceed with these manual settings anyway?"
+                                    )
+                                    .setPositiveButton("Proceed Anyway") { _, _ ->
+                                        viewModel.confirmAndExecute(generation, host, port) {
+                                            applyManualSettings(host, port, token, ca)
+                                        }
+                                    }
+                                    .setNegativeButton("Cancel", null)
+                                    .show()
+                            }
+                        }
+                        is PreFlightProbeResult.DiagnosticUnavailable -> {
+                            if (!isFinishing && !isDestroyed) {
+                                AlertDialog.Builder(this@MainActivity)
+                                    .setTitle("Pre-Flight Diagnostic Unavailable")
+                                    .setMessage(
+                                        "Target: $host:$port\n\n" +
+                                        "${probeResult.message}\n\n" +
+                                        "${probeResult.actionableAdvice}\n\n" +
+                                        "Do you want to proceed with these manual settings anyway?"
+                                    )
+                                    .setPositiveButton("Proceed Anyway") { _, _ ->
+                                        viewModel.confirmAndExecute(generation, host, port) {
+                                            applyManualSettings(host, port, token, ca)
+                                        }
+                                    }
+                                    .setNegativeButton("Cancel", null)
+                                    .show()
+                            }
+                        }
+                    }
+                }
+            }
+            .setNeutralButton("Scan QR") { _, _ ->
+                val intent = Intent(this@MainActivity, QrScannerActivity::class.java)
+                qrScanLauncher.launch(intent)
+            }
+            .setNegativeButton("Cancel", null)
+            .create()
+
+        if (!isFinishing && !isDestroyed) {
+            dialog.show()
+        }
+    }
+
+    internal fun applyManualSettings(host: String, port: Int, token: String, caFingerprint: String) {
+        val trimmedHost = host.trim()
+        if (trimmedHost.isBlank()) {
+            Toast.makeText(this, "Host address cannot be empty", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (port !in 1..65535) {
+            Toast.makeText(this, "Port $port is outside valid range (1-65535)", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val trimmedToken = token.trim()
+        val trimmedCa = caFingerprint.trim().lowercase()
+        val repo = settingsRepository ?: SharedPreferencesClusterSettingsRepository.getInstance(applicationContext)
+        val current = repo.getSettings()
+
+        val hasToken = trimmedToken.isNotBlank()
+        val hasCa = trimmedCa.isNotBlank()
+
+        if (hasToken || hasCa) {
+            if (!hasToken) {
+                Toast.makeText(this, "Pairing token cannot be empty when enrolling", Toast.LENGTH_LONG).show()
+                return
+            }
+            val isHex = trimmedCa.length == 64 && trimmedCa.all { it in '0'..'9' || it in 'a'..'f' }
+            if (!isHex) {
+                Toast.makeText(this, "CA fingerprint must be a 64-character hexadecimal SHA-256 hash", Toast.LENGTH_LONG).show()
+                return
+            }
+
+            val payload = try {
+                EnrollmentPayload(
+                    clusterEndpoint = "$trimmedHost:$port",
+                    caFingerprint = trimmedCa,
+                    pairingToken = trimmedToken,
+                    nodeId = viewModel.uiState.value.nodeId,
+                    directIp = trimmedHost,
+                    directPort = port
+                )
+            } catch (e: Exception) {
+                Toast.makeText(this, "Invalid enrollment credentials: ${e.message}", Toast.LENGTH_LONG).show()
+                return
+            }
+
+            // Note: Settings are NOT mutated here. EnrollmentCoordinator commits settings only on confirmed EnrollmentResult.Success.
+            executeEnrollmentPayload(payload)
+        } else if (current.hasMtlsCredentials) {
+            // Updating existing endpoint for already-provisioned device
+            repo.updateSettings(current.copy(wifiHost = trimmedHost, wifiPort = port))
+            Toast.makeText(this, "Endpoint updated to $trimmedHost:$port. Starting compute...", Toast.LENGTH_SHORT).show()
+            viewModel.startParticipation()
+        } else {
+            // New unprovisioned worker without credentials: do not save or pretend to save
+            Toast.makeText(this, "Incomplete credentials: Enter pairing token and CA fingerprint to enroll a new worker.", Toast.LENGTH_LONG).show()
+        }
     }
 
     internal fun executeEnrollmentWithToken(cluster: DiscoveredCluster, token: String) {
