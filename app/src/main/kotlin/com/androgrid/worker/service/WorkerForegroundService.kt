@@ -21,6 +21,7 @@ import com.androgrid.v1.FetchArtifactRequest
 import com.androgrid.v1.FetchArtifactResponse
 import com.androgrid.v1.NetworkTransportType
 import com.androgrid.v1.RegisterNodeRequest
+import com.androgrid.v1.RegisterNodeResponse
 import com.androgrid.v1.SyncNodeStateRequest
 import com.androgrid.v1.SyncNodeStateResponse
 import com.androgrid.v1.TaskExecutionReport
@@ -39,6 +40,9 @@ import com.androgrid.worker.network.ArtifactResolution
 import com.androgrid.worker.network.ArtifactResolver
 import com.androgrid.worker.network.DefaultMtlsSocketFactoryProvider
 import com.androgrid.worker.network.NetworkRoute
+import com.androgrid.worker.network.REGISTRATION_DIAGNOSTIC_TAG
+import com.androgrid.worker.network.RegistrationFailureStage
+import com.androgrid.worker.network.registrationFailureDiagnostic
 import com.androgrid.worker.network.OkHttpBlobFetcher
 import com.androgrid.worker.network.SharedPreferencesClusterSettingsRepository
 import com.androgrid.worker.network.WifiSyncClient
@@ -68,6 +72,35 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Describes a registration result without exposing session or exception contents.
+ * Traces to: [REQ-OP-001], [INV-002], [NFR-SEC-001].
+ * @param result Existing RegisterNode outcome, left unchanged for retry handling.
+ * @return Fixed success/empty-session stage, sanitized failure class/status, or null for cancellation.
+ */
+internal fun registrationResultDiagnostic(result: Result<RegisterNodeResponse>): String? {
+    val error = result.exceptionOrNull()
+    if (error is CancellationException) return null
+    if (error != null) {
+        return registrationFailureDiagnostic(RegistrationFailureStage.REGISTER, error)
+    }
+    return if (result.getOrNull()?.sessionToken?.isNotEmpty() == true) {
+        "stage=REGISTER outcome=registered"
+    } else {
+        "stage=REGISTER outcome=empty_session"
+    }
+}
+
+/**
+ * Reports unexpected service completion while excluding normal stop/cancellation.
+ * Traces to: [REQ-OP-001], [INV-002], [NFR-SEC-001].
+ * @param error Existing completion cause; no cause or cancellation is expected.
+ * @return Sanitized failure text, or null when no failure event should be emitted.
+ */
+internal fun serviceFailureDiagnostic(error: Throwable?): String? =
+    if (error == null || error is CancellationException) null
+    else registrationFailureDiagnostic(RegistrationFailureStage.SERVICE_SYNC, error)
 
 /**
  * Android Foreground Service executing Wi-Fi state synchronization.
@@ -190,6 +223,7 @@ class WorkerForegroundService : Service() {
         if (syncJob?.isActive == true) return
 
         syncJob = serviceScope.launch {
+            Log.i(REGISTRATION_DIAGNOSTIC_TAG, "stage=SERVICE_SYNC outcome=started")
             val rootChecker = StandardRootChecker()
             val systemInfo = AndroidSystemInfoProvider(applicationContext)
             val capabilityProvider = DeviceCapabilityProvider(rootChecker, systemInfo)
@@ -228,8 +262,10 @@ class WorkerForegroundService : Service() {
                 .distinctUntilChangedBy { Triple(it.wifiHost, it.wifiPort, it.hasMtlsCredentials) }
                 .collectLatest { endpointSettings ->
                     val settings = settingsRepo.getSettings()
+                    Log.i(REGISTRATION_DIAGNOSTIC_TAG, "stage=CREDENTIAL_CONTEXT outcome=started")
                     val mtlsContext = DefaultMtlsSocketFactoryProvider.buildSocketFactory(settings)
                     if (mtlsContext == null) {
+                        Log.i(REGISTRATION_DIAGNOSTIC_TAG, "stage=CREDENTIAL_CONTEXT outcome=unavailable")
                         updateNotification("Worker idle - Awaiting cluster enrollment / mTLS credentials")
                         wifiClient?.shutdown(100L)
                         wifiClient = null
@@ -238,6 +274,8 @@ class WorkerForegroundService : Service() {
                         return@collectLatest
                     }
 
+                    Log.i(REGISTRATION_DIAGNOSTIC_TAG, "stage=CREDENTIAL_CONTEXT outcome=ready")
+                    Log.i(REGISTRATION_DIAGNOSTIC_TAG, "stage=CLIENT_SETUP outcome=started")
                     updateNotification("Participating in distributed cluster edge compute")
                     val authority = if (OkHttpBlobFetcher.isLoopbackHost(settings.wifiHost)) "localhost" else null
                     val initialAlias = settings.clientKeyPem.removePrefix("keystore:")
@@ -267,6 +305,7 @@ class WorkerForegroundService : Service() {
                         }
                     )
                     wifiBlobClient = activeBlobClientRef.get()
+                    Log.i(REGISTRATION_DIAGNOSTIC_TAG, "stage=CLIENT_SETUP outcome=ready")
 
                     val nodeId = NodeIdProvider.getOrCreateNodeId(applicationContext)
                     val batteryProvider = AndroidBatteryStatusProvider(applicationContext)
@@ -306,9 +345,16 @@ class WorkerForegroundService : Service() {
                         var sessionToken = ""
                         var retryDelayMs = SYNC_INTERVAL_MS
                         val maxRetryDelayMs = 60_000L
+                        var lastRegistrationDiagnostic: String? = null
+                        Log.i(REGISTRATION_DIAGNOSTIC_TAG, "stage=REGISTER outcome=started")
 
                         while (isActive && sessionToken.isEmpty()) {
                             val regResult = activeClientRef.get()!!.registerNode(regRequest)
+                            val diagnostic = registrationResultDiagnostic(regResult)
+                            if (diagnostic != null && diagnostic != lastRegistrationDiagnostic) {
+                                Log.i(REGISTRATION_DIAGNOSTIC_TAG, diagnostic)
+                                lastRegistrationDiagnostic = diagnostic
+                            }
                             if (regResult.isSuccess) {
                                 val token = regResult.getOrNull()?.sessionToken ?: ""
                                 if (token.isNotEmpty()) {
@@ -476,6 +522,12 @@ class WorkerForegroundService : Service() {
                 }
             } finally {
                 dispatcher.close()
+            }
+        }.also { job ->
+            job.invokeOnCompletion { error ->
+                serviceFailureDiagnostic(error)?.let { diagnostic ->
+                    Log.w(REGISTRATION_DIAGNOSTIC_TAG, diagnostic)
+                }
             }
         }
     }

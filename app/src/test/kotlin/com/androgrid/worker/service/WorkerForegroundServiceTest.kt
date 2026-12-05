@@ -1,6 +1,7 @@
 package com.androgrid.worker.service
 
 import com.androgrid.v1.ExecutionEngine
+import com.androgrid.v1.RegisterNodeResponse
 import com.androgrid.v1.TaskExecutionReport
 import com.androgrid.v1.TaskSpec
 import com.androgrid.v1.TaskState
@@ -26,6 +27,76 @@ import java.util.concurrent.atomic.AtomicInteger
  * Traces to: [REQ-OP-002], [REQ-VER-001], [INV-001]
  */
 class WorkerForegroundServiceTest {
+
+    /** Verifies registration diagnostics preserve [REQ-OP-001] and redact [NFR-SEC-001] secrets. */
+    @Test
+    fun registrationFailure_reportsOnlyStatusAndImmediateCauseClassForBothGrpcWrappers() {
+        val status = io.grpc.Status.PERMISSION_DENIED
+            .withDescription("PRIVATE-TOKEN-and-certificate")
+            .withCause(javax.net.ssl.SSLHandshakeException("PRIVATE-KEY").apply {
+                initCause(IllegalArgumentException("PRIVATE-NESTED-CAUSE"))
+            })
+        for (error in listOf(status.asException(), status.asRuntimeException())) {
+            val result = Result.failure<RegisterNodeResponse>(error)
+            assertThat(registrationResultDiagnostic(result)).isEqualTo(
+                "stage=REGISTER outcome=failed exception=${error.javaClass.name}" +
+                    " grpc_code=PERMISSION_DENIED cause_class=javax.net.ssl.SSLHandshakeException"
+            )
+            assertThat(result.exceptionOrNull()).isSameInstanceAs(error)
+        }
+    }
+
+    @Test
+    fun registrationFailure_omitsAbsentGrpcCauseAndNonGrpcCause() {
+        val error = io.grpc.Status.UNAVAILABLE.asException()
+        assertThat(registrationResultDiagnostic(Result.failure(error))).isEqualTo(
+            "stage=REGISTER outcome=failed exception=io.grpc.StatusException grpc_code=UNAVAILABLE"
+        )
+        val nestedStatus = io.grpc.Status.UNAVAILABLE
+            .withCause(javax.net.ssl.SSLHandshakeException("PRIVATE-NESTED-CAUSE"))
+            .asException()
+        val wrapper = IllegalStateException("PRIVATE-WRAPPER", nestedStatus)
+        assertThat(registrationResultDiagnostic(Result.failure(wrapper))).isEqualTo(
+            "stage=REGISTER outcome=failed exception=java.lang.IllegalStateException grpc_code=UNAVAILABLE"
+        )
+    }
+
+    @Test
+    fun serviceCompletion_omitsGrpcCodeAndCauseClass() {
+        val error = io.grpc.Status.UNAVAILABLE.withCause(IllegalStateException("PRIVATE")).asException()
+        assertThat(serviceFailureDiagnostic(error)).isEqualTo(
+            "stage=SERVICE_SYNC outcome=failed exception=io.grpc.StatusException"
+        )
+    }
+
+    @Test
+    fun registrationSuccess_doesNotLogSessionTokenAndDistinguishesEmptySession() {
+        val response = RegisterNodeResponse.newBuilder().setSessionToken("PRIVATE-SESSION-TOKEN").build()
+
+        assertThat(registrationResultDiagnostic(Result.success(response)))
+            .isEqualTo("stage=REGISTER outcome=registered")
+        assertThat(registrationResultDiagnostic(Result.success(RegisterNodeResponse.getDefaultInstance())))
+            .isEqualTo("stage=REGISTER outcome=empty_session")
+        assertThat(response.sessionToken).isEqualTo("PRIVATE-SESSION-TOKEN")
+    }
+
+    /** Verifies [REQ-OP-001] cancellation adds no registration failure event. */
+    @Test
+    fun registrationDiagnostic_excludesCancellationAndPreservesFailureResult() {
+        val cancellation = kotlinx.coroutines.CancellationException("PRIVATE-TOKEN")
+        val result = Result.failure<RegisterNodeResponse>(cancellation)
+
+        assertThat(registrationResultDiagnostic(result)).isNull()
+        assertThat(result.exceptionOrNull()).isSameInstanceAs(cancellation)
+    }
+
+    @Test
+    fun serviceDiagnostic_excludesNormalCompletionAndCancellation() {
+        assertThat(serviceFailureDiagnostic(null)).isNull()
+        assertThat(serviceFailureDiagnostic(kotlinx.coroutines.CancellationException("PRIVATE-TOKEN"))).isNull()
+        assertThat(serviceFailureDiagnostic(IllegalStateException("PRIVATE-KEY")))
+            .isEqualTo("stage=SERVICE_SYNC outcome=failed exception=java.lang.IllegalStateException")
+    }
 
     @Test
     fun testServiceConstants_adhereToSpecification() {

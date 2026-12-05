@@ -46,7 +46,8 @@ class AndroidKeyStoreEnrollmentProvider internal constructor(
             KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY
         )
             .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-            .setDigests(KeyProperties.DIGEST_SHA256)
+            // TLS providers can delegate ECDSA signing over a precomputed digest.
+            .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_NONE)
             .build()
 
         kpg.initialize(parameterSpec)
