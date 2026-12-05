@@ -1,6 +1,10 @@
 package com.androgrid.worker.network
 
+import android.util.Log
 import com.androgrid.worker.enrollment.KeyEnrollmentUtils
+import io.grpc.Status
+import io.grpc.StatusException
+import io.grpc.StatusRuntimeException
 import java.io.ByteArrayInputStream
 import java.net.InetAddress
 import java.net.Socket
@@ -18,6 +22,39 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
+
+/**
+ * Fixed failure stages for credential and registration diagnostics.
+ * Traces to: [REQ-OP-001], [INV-002], [NFR-SEC-001].
+ */
+internal enum class RegistrationFailureStage {
+    CREDENTIAL_CONTEXT, SERVICE_SYNC, REGISTER
+}
+
+internal const val REGISTRATION_DIAGNOSTIC_TAG = "AndroGridRegistration"
+
+/**
+ * Formats a fixed stage and exception class, plus the gRPC code and optional immediate
+ * gRPC cause class for RegisterNode. Never serializes error content or walks a cause chain
+ * to obtain the cause class.
+ *
+ * Traces to: [REQ-OP-001], [INV-002], [NFR-SEC-001].
+ * @param stage Fixed operation that failed.
+ * @param error Failure whose class and optional status code are inspected.
+ * @return Sanitized diagnostic text; the original failure is not modified.
+ */
+internal fun registrationFailureDiagnostic(stage: RegistrationFailureStage, error: Throwable): String {
+    val failure = "stage=${stage.name} outcome=failed exception=${error.javaClass.name}"
+    if (stage != RegistrationFailureStage.REGISTER) return failure
+
+    val grpcFailure = "$failure grpc_code=${Status.fromThrowable(error).code.name}"
+    val cause = when (error) {
+        is StatusException -> error.status.cause
+        is StatusRuntimeException -> error.status.cause
+        else -> null
+    }
+    return if (cause == null) grpcFailure else "$grpcFailure cause_class=${cause.javaClass.name}"
+}
 
 /**
  * Holder encapsulating configured SSLSocketFactory and X509TrustManager for Mutual TLS.
@@ -247,6 +284,10 @@ object DefaultMtlsSocketFactoryProvider : MtlsSocketFactoryProvider {
                 clientKeyPem = settings.clientKeyPem
             )
         } catch (e: Exception) {
+            Log.w(
+                REGISTRATION_DIAGNOSTIC_TAG,
+                registrationFailureDiagnostic(RegistrationFailureStage.CREDENTIAL_CONTEXT, e)
+            )
             null
         }
     }

@@ -5,8 +5,11 @@ import com.androgrid.worker.network.InMemoryClusterSettingsRepository
 import com.androgrid.worker.network.TestCertificateFixtures
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.runBlocking
+import org.bouncycastle.openssl.PEMParser
+import org.bouncycastle.pkcs.PKCS10CertificationRequest
 import org.junit.Before
 import org.junit.Test
+import java.io.StringReader
 
 /**
  * Unit tests for EnrollmentCoordinator validating the end-to-end orchestration of
@@ -34,7 +37,8 @@ class EnrollmentCoordinatorTest {
     }
 
     @Test
-    fun executeEnrollment_successfulFlow_provisionsKeyStoreAndUpdatesRepository() = runBlocking {
+    fun executeEnrollment_successfulFlow_replacesExistingKeyAndUpdatesRepository() = runBlocking {
+        val previousKey = keyProvider.generateKeyPair(keyAlias).public.encoded
         val fakeClient = object : BootstrapEnrollmentClient {
             override suspend fun enroll(
                 payload: EnrollmentPayload,
@@ -42,6 +46,10 @@ class EnrollmentCoordinatorTest {
                 effectiveNodeId: String
             ): EnrollmentResult {
                 assertThat(effectiveNodeId).isEqualTo("custom_node_42")
+                val csr = PEMParser(StringReader(csrPem)).use { it.readObject() as PKCS10CertificationRequest }
+                val csrKey = csr.subjectPublicKeyInfo.encoded
+                assertThat(csrKey.contentEquals(previousKey)).isFalse()
+                assertThat(csrKey.contentEquals(checkNotNull(keyProvider.getPublicKeyEncoded(keyAlias)))).isTrue()
                 return EnrollmentResult.Success(
                     clientCertPem = testClientCertPem,
                     caCertPem = testCaCertPem

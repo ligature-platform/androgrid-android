@@ -359,7 +359,7 @@ LANDING_BODY = """
     <a href="worker-guide.html" class="card">
         <h3 class="card-title">Worker Onboarding Guide</h3>
         <p class="card-desc">
-            Complete device onboarding walkthrough: ADB sideloading flags, OpenSSL ECDSA P-256 certificate generation, KeyStore PKCS#12 imports, Podman connectivity, and OEM task killer bypasses.
+            Install and update the Android worker, enroll with a pairing payload, and verify registration before submitting work.
         </p>
         <span class="card-cta">Read Onboarding Guide &rarr;</span>
     </a>
