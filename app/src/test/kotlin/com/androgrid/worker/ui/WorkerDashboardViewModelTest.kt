@@ -8,6 +8,8 @@ import com.androgrid.worker.capability.RootChecker
 import com.androgrid.worker.capability.SystemInfoProvider
 import com.androgrid.worker.network.InMemoryClusterSettingsRepository
 import com.androgrid.worker.network.NetworkRoute
+import com.androgrid.worker.network.PreFlightProbeResult
+import com.androgrid.worker.network.SocketReachabilityProber
 import com.androgrid.worker.service.ServiceController
 import com.androgrid.worker.service.WorkScheduler
 import com.androgrid.worker.service.WorkerLifecycleCoordinator
@@ -19,6 +21,7 @@ import com.androgrid.worker.telemetry.TaskLedgerStatus
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -39,6 +42,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class WorkerDashboardViewModelTest {
 
     private val testDispatcher = StandardTestDispatcher()
+    private var previousSocketConnector = SocketReachabilityProber.socketConnectorOverride
 
     private class FakeRootChecker(private val rooted: Boolean = false) : RootChecker {
         override fun isDeviceRooted(): Boolean = rooted
@@ -89,12 +93,20 @@ class WorkerDashboardViewModelTest {
     @Before
     fun setUp() {
         Dispatchers.setMain(testDispatcher)
+        previousSocketConnector = SocketReachabilityProber.socketConnectorOverride
+        SocketReachabilityProber.socketConnectorOverride = { _, _, _, _ ->
+            PreFlightProbeResult.Reachable
+        }
     }
 
     @After
     fun tearDown() {
-        testDispatcher.scheduler.advanceUntilIdle()
-        Dispatchers.resetMain()
+        try {
+            testDispatcher.scheduler.advanceUntilIdle()
+        } finally {
+            SocketReachabilityProber.socketConnectorOverride = previousSocketConnector
+            Dispatchers.resetMain()
+        }
     }
 
     @Test
@@ -572,6 +584,16 @@ class WorkerDashboardViewModelTest {
 
     @Test
     fun testOnUiStopped_cancelsActiveProbeAndInvalidatesState() = runTest {
+        var probeStarted = false
+        var probeCancelled = false
+        SocketReachabilityProber.socketConnectorOverride = { _, _, _, _ ->
+            probeStarted = true
+            try {
+                awaitCancellation()
+            } finally {
+                probeCancelled = true
+            }
+        }
         val routeFlow = MutableStateFlow<NetworkRoute>(NetworkRoute.LanConnected(isMetered = false))
         val fakeDiscovery = FakeClusterDiscoveryManager()
         val coordinator = WorkerLifecycleCoordinator(routeFlow, RecordingServiceController(), RecordingWorkScheduler())
@@ -588,14 +610,17 @@ class WorkerDashboardViewModelTest {
         )
         testScheduler.advanceUntilIdle()
 
-        viewModel.submitProbe("127.0.0.1", 50051, timeoutMs = 50)
-        testScheduler.advanceUntilIdle()
-        assertThat(viewModel.uiState.value.activeProbe).isNotNull()
+        try {
+            viewModel.submitProbe("127.0.0.1", 50051, timeoutMs = 50)
+            testScheduler.runCurrent()
+            assertThat(probeStarted).isTrue()
+            assertThat(viewModel.uiState.value.activeProbe).isNotNull()
+        } finally {
+            viewModel.onUiStopped()
+            testScheduler.runCurrent()
+        }
 
-        // Stopping UI cancels active probe and invalidates state
-        viewModel.onUiStopped()
-        testScheduler.advanceUntilIdle()
-
+        assertThat(probeCancelled).isTrue()
         val activeAfterStop = viewModel.uiState.value.activeProbe
         assertThat(activeAfterStop).isNull()
     }
