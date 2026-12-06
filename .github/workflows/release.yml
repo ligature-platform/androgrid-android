@@ -92,9 +92,11 @@ jobs:
           BUNDLETOOL="${RUNNER_TEMP}/bundletool-all-1.18.3.jar"
           curl --fail --silent --show-error --location --max-time 120 --proto '=https' --proto-redir '=https' \
             --output "$BUNDLETOOL" https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar
-          APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -type f -name apksigner | sort -V | tail -n 1)
-          test -x "$APKSIGNER"
-          python3 tools/release/verify_packages.py dist "$RELEASE_TAG" "$VERSION_CODE" "$(dirname "$APKSIGNER")" "$BUNDLETOOL" \
+          # Keep certificate and badging output consistent with the release verifier fixtures.
+          BUILD_TOOLS="${ANDROID_HOME}/build-tools/34.0.0"
+          test -x "$BUILD_TOOLS/apksigner"
+          test -x "$BUILD_TOOLS/aapt2"
+          python3 tools/release/verify_packages.py dist "$RELEASE_TAG" "$VERSION_CODE" "$BUILD_TOOLS" "$BUNDLETOOL" \
             > dist/PACKAGE_VERIFICATION.json
           cat dist/PACKAGE_VERIFICATION.json
           printf '%s\n' "$GITHUB_SHA" > dist/SOURCE_COMMIT.txt
