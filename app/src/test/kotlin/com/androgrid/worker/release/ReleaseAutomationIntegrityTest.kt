@@ -82,9 +82,9 @@ class ReleaseAutomationIntegrityTest {
         assertThat(bitmap).isNotNull()
         val decodedUrl = QrCodeDecoder.decodeBitmap(bitmap)
 
-        assertThat(decodedUrl).isEqualTo(
-            "https://github.com/ligature-platform/androgrid-android/releases/latest/download/androgrid-worker.apk"
-        )
+        val downloadUrl = "https://github.com/ligature-platform/androgrid-android/" +
+            "releases/download/v0.0.1-alpha.7/androgrid-worker.apk"
+        assertThat(decodedUrl).isEqualTo(downloadUrl)
 
         assertThat(qrSvg.exists()).isTrue()
         assertThat(qrSvg.length()).isGreaterThan(500L)
@@ -97,8 +97,8 @@ class ReleaseAutomationIntegrityTest {
         val readmeContent = readmeFile.readText(Charsets.UTF_8)
 
         assertThat(readmeContent).contains("docs/assets/download-qr.png")
-        assertThat(readmeContent).contains("androgrid-worker.apk")
-        assertThat(readmeContent).contains("releases/latest/download/androgrid-worker.apk")
+        assertThat(readmeContent).contains(downloadUrl)
+        assertThat(File(rootDir, "docs/worker-guide.md").readText(Charsets.UTF_8)).contains(downloadUrl)
     }
 
     /**
