@@ -65,9 +65,9 @@ The `-r` flag requests replacement when the Android package manager accepts the 
 
 ### After an in-place update
 
-Start participation with the saved credentials and [verify the intended worker in the operator inventory](#step-5-verifying-worker-enrollment). If the worker registers, keep using its existing identity.
+Start participation with the saved credentials and verify the intended worker in the operator inventory as described in Step 5. If the worker registers, keep using its existing identity.
 
-If it remains unregistered, check the configured endpoint and cluster CA first. If registration still fails and the operator authorizes fresh enrollment for that worker, select **Stop Compute Participation** and verify it is idle. Obtain a current pairing payload for the same intended worker and follow [the normal enrollment flow](#step-2-provisioning-mtls-13-keystore-identity). The update leaves saved keys in place. Fresh enrollment replaces the existing local enrollment key and can fail, so do not rely on the prior key for rollback. Verify the same worker identity in inventory before submitting work.
+If it remains unregistered, check the configured endpoint and cluster CA first. If registration still fails and the operator authorizes fresh enrollment for that worker, select **Stop Compute Participation** and verify it is idle. Obtain a current pairing payload for the same intended worker and follow the enrollment flow in Step 2. The update leaves saved keys in place. Fresh enrollment replaces the existing local enrollment key and can fail, so do not rely on the prior key for rollback. Verify the same worker identity in inventory before submitting work.
 
 ---
 
