@@ -60,19 +60,21 @@ def verify_apk(apk, tools, version, code):
     certs = read_tool(apksigner, "verify", "-Werr", "--verbose", "--print-certs", "--print-certs-pem", str(apk))
     require(re.findall(r"^Number of signers: (\d+)$", certs, re.M) == ["1"],
             "APK must have exactly one signer")
-    require(re.findall(r"^Signer #1 certificate SHA-256 digest: (\w+)$", certs, re.M) == [OFFICIAL_SIGNER],
-            "APK signer does not match the official signing certificate")
     require(re.search(r"^Verified using v2 scheme .*: true$", certs, re.M), "APK v2 signature is required")
+    # Build Tools versions label their signer summaries differently. The verified certificate bytes are stable.
     pem = re.findall(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", certs, re.S)
-    require(len(pem) == 1 and hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem[0])).hexdigest() == OFFICIAL_SIGNER,
-            "APK public certificate does not match the official signing certificate")
+    require(len(pem) == 1, "APK verification must yield exactly one public certificate")
+    signer = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem[0])).hexdigest()
+    require(signer == OFFICIAL_SIGNER,
+            f"APK signer SHA-256 {signer} does not match the official signing certificate")
 
     badging = read_tool(aapt2, "dump", "badging", str(apk))
     packages = re.findall(r"^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'.*$", badging, re.M)
     require(packages == [(PACKAGE, code, version)], f"Unexpected APK package or version: {packages}")
-    require(re.findall(r"^sdkVersion:'([^']+)'$", badging, re.M) == ["28"]
-            and re.findall(r"^targetSdkVersion:'([^']+)'$", badging, re.M) == ["34"],
-            "APK SDK levels do not match the release policy")
+    minimum_sdk = re.findall(r"^sdkVersion:'([^']+)'$", badging, re.M)
+    target_sdk = re.findall(r"^targetSdkVersion:'([^']+)'$", badging, re.M)
+    require(minimum_sdk == ["28"] and target_sdk == ["34"],
+            f"Unexpected APK SDK levels: minimum={minimum_sdk}, target={target_sdk}; expected 28 and 34")
     require("application-debuggable" not in badging.splitlines(), "APK must not be debuggable")
     verify_abi(apk, "lib/", "classes.dex")
     return pem[0]
