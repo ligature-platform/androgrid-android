@@ -28,8 +28,8 @@ class ReleaseAutomationIntegrityTest {
     }
 
     /**
-     * Validates that .github/workflows/release.yml exists and triggers on version tags (v*),
-     * executing release APK and AAB assembly, SHA-256 digest generation, and GitHub release upload.
+     * Checks the workflow boundary between signing and publication. Only a manual main-branch
+     * run can build a candidate, and verification must precede artifact upload.
      *
      * Traces to: [REQ-VER-001], [NFR-PERF-001]
      */
@@ -39,37 +39,26 @@ class ReleaseAutomationIntegrityTest {
         val workflowFile = File(rootDir, ".github/workflows/release.yml")
         assertThat(workflowFile.exists()).isTrue()
 
-        val content = workflowFile.readText(Charsets.UTF_8)
-        assertThat(content).isNotEmpty()
+        val content = workflowFile.readText(Charsets.UTF_8).replace("\r\n", "\n")
+        assertThat(content).contains("on:\n  workflow_dispatch:")
+        assertThat(content).doesNotContain("\n  push:")
+        assertThat(content).doesNotContain("\n  pull_request:")
+        assertThat(content).doesNotContain("\n  pull_request_target:")
+        assertThat(content).contains("if: github.ref == 'refs/heads/main'")
+        assertThat(content).contains("ref: \${{ github.sha }}")
+        assertThat(content).contains("contents: read")
+        assertThat(content).doesNotContain("contents: write")
+        assertThat(content).doesNotContain("gh release")
 
-        // Verify version tag trigger
-        assertThat(content).contains("tags:")
-        assertThat(content).contains("v*")
-
-        // Verify Gradle assembly tasks
-        assertThat(content).contains("assembleRelease")
-        assertThat(content).contains("bundleRelease")
-
-        // Verify Keystore decoding from GitHub Secrets
+        assertThat(content).contains("assembleRelease bundleRelease")
         assertThat(content).contains("RELEASE_KEYSTORE_BASE64")
-
-        // Verify SHA-256 checksum consolidation
         assertThat(content).contains("SHA256SUMS.txt")
-
-        // Verify permanent release APK asset naming per Issue #67
-        assertThat(content).contains("androgrid-worker.apk")
-        assertThat(content).contains("download-qr.png")
-
-        // Verify fail-closed apksigner verification and environment-based keytool password
-        assertThat(content).contains("storepass:env RELEASE_KEYSTORE_PASSWORD")
-        assertThat(content).contains("apksigner")
         assertThat(content).doesNotContain("|| true")
 
-        // Verify 25 MB APK size boundary check
-        assertThat(content).contains("25 * 1024 * 1024")
-
-        // Verify release upload / publication
-        assertThat(content).contains("gh release")
+        val verification = content.indexOf("python3 tools/release/verify_packages.py")
+        val upload = content.indexOf("uses: actions/upload-artifact@")
+        assertThat(verification).isAtLeast(0)
+        assertThat(upload).isGreaterThan(verification)
     }
 
     /**
