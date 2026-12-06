@@ -3,6 +3,10 @@ package com.androgrid.worker.network
 import com.google.common.truth.Truth.assertThat
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 
 /**
  * Unit tests for [DefaultMtlsSocketFactoryProvider].
@@ -158,5 +162,42 @@ class MtlsSocketFactoryProviderTest {
         )
         assertThat(context.socketFactory).isNotNull()
         assertThat(context.trustManager).isNotNull()
+    }
+}
+
+/**
+ * Verifies the actual credential failure path returns null and logs no input data.
+ * Traces to: [REQ-OP-001], [INV-002], [NFR-SEC-001].
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28, 34])
+class MtlsSocketFactoryProviderDiagnosticTest {
+    @Test
+    fun invalidCredentials_preserveNullResultAndEmitOnlySanitizedFailure() {
+        ShadowLog.clear()
+        val sensitive = "PRIVATE-credential-value-that-must-not-be-logged"
+        val settings = ClusterSettings(
+            caCertPem = sensitive,
+            clientCertPem = sensitive,
+            clientKeyPem = sensitive
+        )
+
+        val context = DefaultMtlsSocketFactoryProvider.buildSocketFactory(settings)
+
+        assertThat(context).isNull()
+        val logs = ShadowLog.getLogsForTag(REGISTRATION_DIAGNOSTIC_TAG)
+        assertThat(logs).hasSize(1)
+        assertThat(logs.single().msg).startsWith("stage=CREDENTIAL_CONTEXT outcome=failed exception=")
+        assertThat(logs.single().msg).doesNotContain(sensitive)
+        assertThat(logs.single().msg).doesNotContain("grpc_code=")
+        assertThat(logs.single().throwable).isNull()
+    }
+
+    @Test
+    fun credentialDiagnostic_doesNotSerializeSensitiveMessageOrNestedCause() {
+        val error = IllegalStateException("PRIVATE-KEY", IllegalArgumentException("PRIVATE-TOKEN"))
+
+        assertThat(registrationFailureDiagnostic(RegistrationFailureStage.CREDENTIAL_CONTEXT, error))
+            .isEqualTo("stage=CREDENTIAL_CONTEXT outcome=failed exception=java.lang.IllegalStateException")
     }
 }

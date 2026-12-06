@@ -52,7 +52,7 @@ The distributed mobile edge compute worker for **AndroGrid**: executing isolated
 
 ## Quick Download & Install (Alpha Testers)
 
-Direct APK package distribution for Android 12+ (API 31+) ARM64 devices:
+The current public APK is listed on the [Android releases page](https://github.com/ligature-platform/androgrid-android/releases). Alpha.7 (version code 7) is in preparation. Its official download, checksum and signer verification will be listed after artifact qualification.
 
 <p align="center">
   <a href="https://github.com/ligature-platform/androgrid-android/releases/latest/download/androgrid-worker.apk">
@@ -66,7 +66,7 @@ Direct APK package distribution for Android 12+ (API 31+) ARM64 devices:
 
 1. **Download:** Scan the QR code with your mobile device or tap the direct APK link.
 2. **Sideload:** Tap the downloaded APK and toggle "Allow from this source" when prompted.
-3. **Automated OTA:** Subsequent releases self-update seamlessly over the cluster control plane via the integrated `UpgradeManager`.
+3. **Update:** Stop compute participation before updating. For an in-place update, use a compatible APK signed with the same official signing lineage and verify its checksum. A development-signed APK cannot replace the official APK in place. See [what to check after an in-place update](docs/worker-guide.md#after-an-in-place-update).
 
 For detailed onboarding, pairing walkthroughs, and OEM battery configurations, see the [Worker Onboarding Guide](docs/worker-guide.md).
 

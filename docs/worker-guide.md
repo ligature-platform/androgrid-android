@@ -8,14 +8,13 @@ Traceability: `[REQ-OP-001]`, `[REQ-OP-002]`, `[REQ-OP-003]`, `[REQ-VER-001]`, `
 
 ## Device Prerequisites & Compatibility Matrix
 
-**Alpha Promotion Hardware Boundary Notice:**
-The public alpha release APK distribution (`androgrid-worker.apk`) is explicitly targeted to **Android 12+ (API 31+) ARM64 (`arm64-v8a`)** physical devices. This hardware boundary enforces 16 KB page-size ELF alignment per Android 15 compatibility guidelines, eliminates legacy crypto provider friction, and keeps binary package footprints under 25 MB. The core codebase maintains minimum SDK 28 (Android 9 Pie) compatibility (`[REQ-VER-002]`) for custom source builds.
+**Alpha release scope.** The release APK targets ARM64 and declares Android 9 (API 28) as its installation floor. Cluster connections require a TLS 1.3-capable provider. Android's default provider supports TLS 1.3 starting at API 29. These platform requirements do not establish tested device coverage. Alpha.7 (version code 7) is in preparation. Its official APK, checksum and signer verification are pending. [Android TLS protocol support](https://developer.android.com/reference/javax/net/ssl/SSLSocket#default-configuration-for-different-android-versions)
 
 Before enrolling a device, verify that it meets the following hardware and operating system requirements:
 
 | Metric | Minimum Requirement | Recommended Specification | Rationale & Traceability |
 | :--- | :--- | :--- | :--- |
-| **Android Version** | Android 9 (Pie, API 28) | Android 14+ (API 34) | Min SDK 28 is required for core crypto libraries and desugared Java time APIs (`[REQ-VER-002]`). API 34+ enforces typed foreground services (`[REQ-VER-001]`). Alpha releases target Android 12+ ARM64. |
+| **Android platform** | API 28 to install, TLS 1.3 to connect | API 29 or later with the default TLS provider | Installation and connection requirements are separate. API 34+ enforces typed foreground services (`[REQ-VER-001]`). |
 | **Processor Architecture** | ARM64 (arm64-v8a) | ARM64-v8.2A+ (8 cores) | Required for hardware AES, 16 KB memory paging, and high-performance in-memory WASI execution. |
 | **RAM** | 2.0 GB Total RAM | 4.0 GB+ LPDDR4X | Ensures sufficient head-room for in-memory WebAssembly bytecode execution without triggering Android low-memory killer (LMK). |
 | **Free Storage** | 500 MB | 2.0 GB | Storage for local WASM bytecode cache and execution logs. |
@@ -37,35 +36,38 @@ For alpha testers and standalone physical devices, install the worker applicatio
 1. **Step 1: Scan QR Code and Tap "Download":**
    - Point your phone camera or QR scanner at the code above, or tap the direct download link in your mobile browser.
    - The signed `androgrid-worker.apk` binary (under 25 MB) will download to your device's `Download` directory.
-   - Every release asset includes an immutable SHA-256 ledger in `SHA256SUMS.txt` for cryptographic integrity verification.
+   - Verify the downloaded APK against the SHA-256 checksum in `SHA256SUMS.txt` from that release and check the APK signer against the official signing lineage.
 
 2. **Step 2: Toggle "Allow from this source" and Complete Installation:**
    - Tap the completed download notification or open the APK in your device's Files/Downloads app.
    - If prompted by Android with *"For your security, your phone is not allowed to install unknown apps from this source"*, tap **Settings** and toggle **Allow from this source** to ON.
    - Tap **Install** on the system package prompt.
-   - Once installed, open **AndroGrid Worker**. Subsequent updates will be delivered and applied automatically over the cluster control plane via the Over-The-Air (OTA) pipeline.
+   - Once installed, open **AndroGrid Worker**. Before updating a participating worker, use **Stop Compute Participation** and verify it is idle. Verify the published checksum and signer before applying a compatible same-signer update. Official and development builds use different signing lineages. Do not uninstall to resolve a signer mismatch unless the data and enrollment loss is an intentional, separately approved step.
 
 ---
 
 ### Option B (Developer & CI): Installing the Worker APK via ADB
 
-You can install the pre-compiled debug or release APK directly onto your device using the Android Debug Bridge (ADB).
+For a fresh developer install, select the debug APK and use a device without an installed worker:
 
 ```bash
-# Enable USB Debugging in Developer Options on your device, then connect via USB:
 adb devices
-
-# Install or upgrade the worker application:
-adb install -r -g ./app/build/outputs/apk/debug/app-debug.apk
+adb install ./app/build/outputs/apk/debug/app-debug.apk
 ```
 
-### Command Argument Breakdown
+For an in-place update, stop participation and verify the candidate package name, version, checksum and signer against the installed worker. Use the actual verified APK path:
 
-| Argument / Flag | Purpose & Operational Impact |
-| :--- | :--- |
-| `adb install` | Initiates the package manager installation stream over ADB transport to `/data/local/tmp`. |
-| `-r` (Replace) | Reinstalls an existing application while keeping all user settings, cluster certificates, and cached task history intact. |
-| `-g` (Grant Permissions) | Automatically grants all requested runtime permissions declared in `AndroidManifest.xml` (including `POST_NOTIFICATIONS`, `ACCESS_NETWORK_STATE`, and `FOREGROUND_SERVICE_DATA_SYNC`). Prevents manual prompt dialogs during headless onboarding. |
+```bash
+adb install -r ./verified-worker.apk
+```
+
+The `-r` flag requests replacement when the Android package manager accepts the update. Verify app state after installation. Do not use `-g` as a blanket grant or uninstall a worker to get around a signing mismatch.
+
+### After an in-place update
+
+Start participation with the saved credentials and verify the intended worker in the operator inventory as described in Step 5. If the worker registers, keep using its existing identity.
+
+If it remains unregistered, check the configured endpoint and cluster CA first. If registration still fails and the operator authorizes fresh enrollment for that worker, select **Stop Compute Participation** and verify it is idle. Obtain a current pairing payload for the same intended worker and follow the enrollment flow in Step 2. The update leaves saved keys in place. Fresh enrollment replaces the existing local enrollment key and can fail, so do not rely on the prior key for rollback. Verify the same worker identity in inventory before submitting work.
 
 ---
 
@@ -73,30 +75,43 @@ adb install -r -g ./app/build/outputs/apk/debug/app-debug.apk
 
 All control plane communications require Mutual TLS 1.3 (`[INV-002]`, `[NFR-SEC-001]`). The Android client generates an on-device ECDSA NIST P-256 key pair anchored inside the Android KeyStore and acquires a certificate signed by the cluster Root CA.
 
-### Option A (Recommended): Zero-Touch Camera QR Code Enrollment
+### Option A: QR Enrollment
 
-The fastest and most secure method to onboard mobile workers is single-scan QR code enrollment:
+Generate a short-lived pairing payload through the operator flow for your cluster. Use **Scan Enrollment QR Code** to enroll the worker. Keep the payload private. Confirm dashboard-created pairing sessions with the operator PIN in the dashboard before enrolling. See the [operator quickstart](https://ligature-platform.github.io/androgrid-backend/getting_started/quickstart.html).
 
-1. **Generate Ephemeral Pairing QR Code on Host Workstation:**
+1. **Generate a pairing QR code on the host.** Make the operator CLI for your backend available as `androgrid-cli` on your PATH. Run from the backend checkout and set `CLUSTER_ENDPOINT` to the operator's chosen TLS URL, including its port. Use the selected cluster's CA and operator certificate and key. Replace the paths if your PKI is stored elsewhere.
+
    ```bash
-   androgrid-cli pair --expires-in 300
+   androgrid-cli \
+     --endpoint "${CLUSTER_ENDPOINT}" \
+     --ca-cert ./deploy/pki/runtime/ca.crt \
+     --client-cert ./deploy/pki/operator/admin.crt \
+     --client-key ./deploy/pki/operator/admin.key \
+     pair --expires-in 300
    ```
-   This displays a high-contrast ANSI UTF-8 QR code directly in the terminal, embedding the cluster endpoint, Root CA SHA-256 fingerprint, and a single-use token.
+
+   The terminal prints a QR payload with the cluster endpoint, CA fingerprint and a single-use token. If the handset cannot reach the operator endpoint, add `--san WORKER_HOST:PORT` to the `pair` command with an address the handset can reach and verify against the server certificate.
 
 2. **Scan with the Worker Application:**
    - Launch the **AndroGrid Worker** app.
    - Tap **Scan Enrollment QR Code** on the main dashboard or within **Settings**.
    - Align the viewfinder over the terminal QR code.
 
-3. **Automatic Hardware Keystore Provisioning:**
-   - The device automatically generates an on-device NIST P-256 key pair in the hardware-backed `AndroidKeyStore`.
-   - The device constructs a PKCS#10 Certificate Signing Request (CSR) and signs it using the hardware private key.
+3. **AndroidKeyStore provisioning:**
+   - The app generates a P-256 key pair in AndroidKeyStore and signs its PKCS#10 certificate signing request using the non-exportable key.
+   - Hardware backing has not been established for the supported device scope.
    - The bootstrap client connects to the orchestrator over TLS pinned to the Root CA fingerprint, submits the CSR and single-use pairing token, and receives the signed client certificate.
-   - The issued certificate is installed into the KeyStore. The device immediately transitions to active compute status.
+   - The issued certificate is installed into AndroidKeyStore. Enrollment and registration are separate events. Verify registration from the host inventory after participation starts. Alpha.7 changes the policy of newly generated enrollment keys. Updating the APK does not migrate an existing key.
 
 ---
 
-### Option B (Manual / Headless): PKCS#12 Archive or Direct PKI Files Import
+### Option B: Manual In-App Enrollment
+
+Open **Manual Endpoint Connect**. Enter the reachable host and port, the cluster CA fingerprint and the short-lived pairing token through the app fields, then select **Probe & Connect**. Keep credentials out of screenshots and reports.
+
+### Historical Developer Examples: PKCS#12 Archive or Direct PKI Files
+
+The following source-build examples are retained for specialized lab work. They are outside the current physical-device enrollment route.
 
 For headless CI test runners, automation environments, or emulators lacking camera hardware, you can provision credentials using either `androgrid-cli cert worker` or OpenSSL:
 
@@ -262,25 +277,24 @@ Android device manufacturers (OEMs) implement aggressive proprietary battery man
 ## Step 5: Verifying Worker Enrollment
 
 Once started:
-1. Tap **Start Worker** in the main dashboard.
-2. A persistent notification appears indicating:
-   `AndroGrid Worker: Connected (Wi-Fi LAN) - Ready for spot tasks`
-3. On your host machine, run:
+1. If participation is idle, tap **Start Compute Participation**.
+2. A foreground notification indicates local participation. Confirm the worker's actual registration with the operator CLI.
+3. On your host machine, use the same `androgrid-cli`, `CLUSTER_ENDPOINT` and operator credentials selected for pairing:
    ```bash
-   ./target/release/androgrid-cli \
-     --endpoint https://127.0.0.1:50051 \
-     --ca-cert ./deploy/pki/ca.crt \
-     --client-cert ./deploy/pki/client.crt \
-     --client-key ./deploy/pki/client.key \
+   androgrid-cli \
+     --endpoint "${CLUSTER_ENDPOINT}" \
+     --ca-cert ./deploy/pki/runtime/ca.crt \
+     --client-cert ./deploy/pki/operator/admin.crt \
+     --client-key ./deploy/pki/operator/admin.key \
      nodes
    ```
-4. Your Android device will appear in the active worker node inventory!
+4. Confirm the intended worker identity appears in the active node inventory. Enrollment success or an active notification alone does not establish registration.
 
 ---
 
 ## Step 6: Over-the-Air (OTA) Node Upgrades & Unattended Root Stdin Streaming
 
-When deployed as an unattended or rooted node, the worker supports zero-touch Over-the-Air (OTA) upgrades driven by orchestrator directives:
+Supported rooted deployments can use unattended installation from orchestrator upgrade directives. On an unrooted device, follow the normal Android installation flow.
 
 ### 1. Root Stdin Streaming Architecture (`pm install -r -S`)
 Modern Android platform security forbids `system_server` from reading application-private directories (`neverallow system_server app_data_file:file read`).
@@ -288,12 +302,11 @@ The worker executes upgrades by streaming the downloaded APK payload directly in
 ```bash
 su -c "pm install -r -S <byteSize>" < <privateApkStream>
 ```
-This eliminates world-readable filesystem staging risks and guarantees atomic installation across modern Android versions (API 34-36+).
+This avoids staging the APK in world-readable storage. The Android package manager determines whether the update is accepted.
 
 ### 2. Headless Service Revival & Battery Exemption
-- **Post-Install Broadcast:** Upon installation, Android sends `android.intent.action.MY_PACKAGE_REPLACED`. `PackageReplacedReceiver` automatically restarts `WorkerForegroundService` in headless mode.
-- **WorkManager Recovery Fallback:** If aggressive OEM battery managers block direct foreground service startup from background receivers, `PackageReplacedRecoveryWorker` bootstraps service revival via Jetpack WorkManager.
-- **Battery Optimization:** Ensure the app is exempted from battery optimizations (Step 4) so background OTA installations and revivals proceed without OS suppression.
+- **Post-install broadcast:** Android sends `android.intent.action.MY_PACKAGE_REPLACED` when the package is updated. The receiver attempts to restart the worker only if enrollment credentials exist and participation was saved as active. If you stopped participation before updating, the receiver does not resume it.
+- **WorkManager fallback:** If the receiver is eligible to restart the service and the direct start fails, it can schedule `PackageReplacedRecoveryWorker`. Background execution remains subject to Android and device policies.
 
 ### 3. Signing Lineage & Rollback Protection
 - **Pre-Install Signature Verification:** APK signatures are checked against the installed certificate lineage before initiating root shell commands. Mismatched or corrupted APKs are rejected immediately.

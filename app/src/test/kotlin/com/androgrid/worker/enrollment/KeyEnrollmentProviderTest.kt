@@ -1,5 +1,6 @@
 package com.androgrid.worker.enrollment
 
+import android.security.keystore.KeyProperties
 import com.androgrid.worker.network.TestCertificateFixtures
 import com.google.common.truth.Truth.assertThat
 import org.bouncycastle.asn1.x500.style.BCStyle
@@ -8,9 +9,13 @@ import org.bouncycastle.openssl.PEMParser
 import org.bouncycastle.pkcs.PKCS10CertificationRequest
 import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.io.StringReader
 import java.security.KeyStore
 import java.security.interfaces.ECPublicKey
+import java.security.spec.ECGenParameterSpec
 
 /**
  * Unit tests verifying key generation, PKCS#10 CSR construction, and KeyStore integration.
@@ -141,5 +146,22 @@ class KeyEnrollmentProviderTest {
         assertThat(km.getPrivateKey("other_alias")).isNull()
         assertThat(km.getCertificateChain(testAlias)).hasLength(certChain.size)
         assertThat(km.getCertificateChain("other_alias")).isNull()
+    }
+}
+
+/** Verifies the specification used for Android enrollment keys. Traces to [INV-002], [NFR-SEC-001]. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28, 34])
+class AndroidKeyStoreEnrollmentPolicyTest {
+
+    @Test
+    fun enrollmentKeySpec_authorizesSha256AndPrehashedSigning() {
+        val alias = "test_enrollment_key_policy"
+        val spec = AndroidKeyStoreEnrollmentProvider.enrollmentKeySpec(alias)
+
+        assertThat(spec.keystoreAlias).isEqualTo(alias)
+        assertThat(spec.purposes).isEqualTo(KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
+        assertThat((spec.algorithmParameterSpec as ECGenParameterSpec).name).isEqualTo("secp256r1")
+        assertThat(spec.digests.asList()).containsExactly(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_NONE)
     }
 }
