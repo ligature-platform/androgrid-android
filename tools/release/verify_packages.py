@@ -60,12 +60,13 @@ def verify_apk(apk, tools, version, code):
     certs = read_tool(apksigner, "verify", "-Werr", "--verbose", "--print-certs", "--print-certs-pem", str(apk))
     require(re.findall(r"^Number of signers: (\d+)$", certs, re.M) == ["1"],
             "APK must have exactly one signer")
-    require(re.findall(r"^Signer #1 certificate SHA-256 digest: (\w+)$", certs, re.M) == [OFFICIAL_SIGNER],
-            "APK signer does not match the official signing certificate")
     require(re.search(r"^Verified using v2 scheme .*: true$", certs, re.M), "APK v2 signature is required")
+    # Build Tools versions label their signer summaries differently. The verified certificate bytes are stable.
     pem = re.findall(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", certs, re.S)
-    require(len(pem) == 1 and hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem[0])).hexdigest() == OFFICIAL_SIGNER,
-            "APK public certificate does not match the official signing certificate")
+    require(len(pem) == 1, "APK verification must yield exactly one public certificate")
+    signer = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem[0])).hexdigest()
+    require(signer == OFFICIAL_SIGNER,
+            f"APK signer SHA-256 {signer} does not match the official signing certificate")
 
     badging = read_tool(aapt2, "dump", "badging", str(apk))
     packages = re.findall(r"^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'.*$", badging, re.M)
