@@ -66,7 +66,7 @@ The current public APK is listed on the [Android releases page](https://github.c
 
 1. **Download:** Scan the QR code with your mobile device or tap the direct APK link.
 2. **Sideload:** Tap the downloaded APK and toggle "Allow from this source" when prompted.
-3. **Update:** Stop compute participation before updating. For an in-place update, use a compatible APK signed with the same official signing lineage and verify its checksum. A development-signed APK cannot replace the official APK in place. Unattended updates depend on device and deployment configuration.
+3. **Update:** Stop compute participation before updating. For an in-place update, use a compatible APK signed with the same official signing lineage and verify its checksum. A development-signed APK cannot replace the official APK in place. See [what to check after an in-place update](docs/worker-guide.md#after-an-in-place-update).
 
 For detailed onboarding, pairing walkthroughs, and OEM battery configurations, see the [Worker Onboarding Guide](docs/worker-guide.md).
 

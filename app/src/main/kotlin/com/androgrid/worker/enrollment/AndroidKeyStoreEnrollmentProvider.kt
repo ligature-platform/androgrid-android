@@ -41,16 +41,7 @@ class AndroidKeyStoreEnrollmentProvider internal constructor(
             ANDROID_KEYSTORE_PROVIDER
         )
 
-        val parameterSpec = KeyGenParameterSpec.Builder(
-            alias,
-            KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY
-        )
-            .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-            // TLS providers can delegate ECDSA signing over a precomputed digest.
-            .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_NONE)
-            .build()
-
-        kpg.initialize(parameterSpec)
+        kpg.initialize(enrollmentKeySpec(alias))
         return kpg.generateKeyPair()
     }
 
@@ -190,6 +181,17 @@ class AndroidKeyStoreEnrollmentProvider internal constructor(
     companion object {
         const val ANDROID_KEYSTORE_PROVIDER = "AndroidKeyStore"
         const val DEFAULT_ENROLLMENT_ALIAS = "androgrid_worker_mtls_key"
+
+        /**
+         * Builds the policy passed to the AndroidKeyStore enrollment key generator.
+         * Traces to: [INV-002], [NFR-SEC-001].
+         */
+        internal fun enrollmentKeySpec(alias: String): KeyGenParameterSpec =
+            KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
+                .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                // TLS providers can delegate ECDSA signing over a precomputed digest.
+                .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_NONE)
+                .build()
 
         /**
          * Resolves the appropriate [KeyEnrollmentProvider] for the current environment.
