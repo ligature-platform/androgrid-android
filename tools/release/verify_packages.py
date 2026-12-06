@@ -71,9 +71,10 @@ def verify_apk(apk, tools, version, code):
     badging = read_tool(aapt2, "dump", "badging", str(apk))
     packages = re.findall(r"^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'.*$", badging, re.M)
     require(packages == [(PACKAGE, code, version)], f"Unexpected APK package or version: {packages}")
-    require(re.findall(r"^sdkVersion:'([^']+)'$", badging, re.M) == ["28"]
-            and re.findall(r"^targetSdkVersion:'([^']+)'$", badging, re.M) == ["34"],
-            "APK SDK levels do not match the release policy")
+    minimum_sdk = re.findall(r"^sdkVersion:'([^']+)'$", badging, re.M)
+    target_sdk = re.findall(r"^targetSdkVersion:'([^']+)'$", badging, re.M)
+    require(minimum_sdk == ["28"] and target_sdk == ["34"],
+            f"Unexpected APK SDK levels: minimum={minimum_sdk}, target={target_sdk}; expected 28 and 34")
     require("application-debuggable" not in badging.splitlines(), "APK must not be debuggable")
     verify_abi(apk, "lib/", "classes.dex")
     return pem[0]
