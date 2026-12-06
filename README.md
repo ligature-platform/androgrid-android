@@ -34,7 +34,6 @@ The distributed mobile edge compute worker for **AndroGrid**: executing isolated
 | **Recommended Runtime** | Android 14+ (API Level 34+) | Full platform support with typed foreground service (`FOREGROUND_SERVICE_TYPE_DATA_SYNC`). |
 | **Target SDK** | Android 14 (API Level 34) | Compiles against Android 14 platform APIs. |
 | **Earlier Development Testbed** | Google Pixel 8 (Android 17 Preview) | Historical development coverage. Verify the installed release and runtime on your own device. |
-| **Earlier Legacy Testbed** | Xiaomi Redmi Note 5 (Android 9.0) | Historical foreground service and WASI coverage. Cluster connections also require a TLS 1.3-capable provider. |
 | **Uncalibrated Sensor Fallback** | Devices lacking battery thermal probes | Battery temperatures <= 0 C are treated as uncalibrated; thermal guard falls back to OS PowerManager thermal status. |
 
 ---
