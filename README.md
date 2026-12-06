@@ -33,8 +33,8 @@ The distributed mobile edge compute worker for **AndroGrid**: executing isolated
 | **Declared Minimum SDK** | Android 9.0 (API Level 28) | Manifest baseline (`minSdk=28`). Fallback services without typed FGS flags. |
 | **Recommended Runtime** | Android 14+ (API Level 34+) | Full platform support with typed foreground service (`FOREGROUND_SERVICE_TYPE_DATA_SYNC`). |
 | **Target SDK** | Android 14 (API Level 34) | Compiles against Android 14 platform APIs. |
-| **Verified Testbeds** | Google Pixel 8 (Android 17 Preview) | Primary testbed: CameraX QR pairing, Chicory WASI, OTA upgrades, thermal throttling. |
-| **Legacy Fallback Testbed** | Xiaomi Redmi Note 5 (Android 9.0) | Verified legacy testbed: Chicory WASI execution and fallback foreground service. |
+| **Earlier Development Testbed** | Google Pixel 8 (Android 17 Preview) | Historical development coverage. Verify the installed release and runtime on your own device. |
+| **Earlier Legacy Testbed** | Xiaomi Redmi Note 5 (Android 9.0) | Historical foreground service and WASI coverage. Cluster connections also require a TLS 1.3-capable provider. |
 | **Uncalibrated Sensor Fallback** | Devices lacking battery thermal probes | Battery temperatures <= 0 C are treated as uncalibrated; thermal guard falls back to OS PowerManager thermal status. |
 
 ---
@@ -52,14 +52,14 @@ The distributed mobile edge compute worker for **AndroGrid**: executing isolated
 
 ## Quick Download & Install (Alpha Testers)
 
-The current public APK is listed on the [Android releases page](https://github.com/ligature-platform/androgrid-android/releases). Alpha.7 (version code 7) is in preparation. Its official download, checksum and signer verification will be listed after artifact qualification.
+The [official Android alpha.7 release](https://github.com/ligature-platform/androgrid-android/releases/tag/v0.0.1-alpha.7) provides the ARM64 APK (version code 7). Verify the APK against [SHA256SUMS.txt](https://github.com/ligature-platform/androgrid-android/releases/download/v0.0.1-alpha.7/SHA256SUMS.txt) and the official signing certificate before installing. The [native companion guide](https://ligature-platform.github.io/androgrid-backend/getting_started/alpha_start_here.html) covers the backend, CLI and first workload.
 
 <p align="center">
-  <a href="https://github.com/ligature-platform/androgrid-android/releases/latest/download/androgrid-worker.apk">
+  <a href="https://github.com/ligature-platform/androgrid-android/releases/download/v0.0.1-alpha.7/androgrid-worker.apk">
     <img src="docs/assets/download-qr.png" alt="Scan to Download AndroGrid Worker APK" width="180" height="180" />
   </a>
   <br />
-  <a href="https://github.com/ligature-platform/androgrid-android/releases/latest/download/androgrid-worker.apk">
+  <a href="https://github.com/ligature-platform/androgrid-android/releases/download/v0.0.1-alpha.7/androgrid-worker.apk">
     <strong>Download androgrid-worker.apk (Direct Release Asset)</strong>
   </a>
 </p>
@@ -115,6 +115,8 @@ androgrid-android/
 ---
 
 ## Community and Governance
+
+See [SUPPORT.md](SUPPORT.md) for alpha feedback and private security reporting.
 
 We welcome contributions to AndroGrid! Please review our community guidelines:
 

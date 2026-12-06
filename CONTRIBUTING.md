@@ -32,6 +32,4 @@ All contributors are expected to uphold our [Code of Conduct](CODE_OF_CONDUCT.md
 
 ## Reporting Issues
 
-- Use the GitHub Issue Tracker to report bugs or request features.
-- Include device model, Android version, Root status (rooted vs unrooted), and Logcat traces.
-- For security vulnerabilities, do NOT open a public issue. Refer to [SECURITY.md](SECURITY.md).
+See [SUPPORT.md](SUPPORT.md) for alpha feedback and what to include in a public report. For suspected vulnerabilities, use the private route in [SECURITY.md](SECURITY.md).

@@ -8,7 +8,7 @@ Traceability: `[REQ-OP-001]`, `[REQ-OP-002]`, `[REQ-OP-003]`, `[REQ-VER-001]`, `
 
 ## Device Prerequisites & Compatibility Matrix
 
-**Alpha release scope.** The release APK targets ARM64 and declares Android 9 (API 28) as its installation floor. Cluster connections require a TLS 1.3-capable provider. Android's default provider supports TLS 1.3 starting at API 29. These platform requirements do not establish tested device coverage. Alpha.7 (version code 7) is in preparation. Its official APK, checksum and signer verification are pending. [Android TLS protocol support](https://developer.android.com/reference/javax/net/ssl/SSLSocket#default-configuration-for-different-android-versions)
+**Alpha release scope.** The [official alpha.7 release](https://github.com/ligature-platform/androgrid-android/releases/tag/v0.0.1-alpha.7) provides the ARM64 APK (version code 7) with Android 9 (API 28) as its installation floor. Cluster connections require a TLS 1.3-capable provider. Android's default provider supports TLS 1.3 starting at API 29. See [Android TLS protocol support](https://developer.android.com/reference/javax/net/ssl/SSLSocket#default-configuration-for-different-android-versions) and the [native companion guide](https://ligature-platform.github.io/androgrid-backend/getting_started/alpha_start_here.html).
 
 Before enrolling a device, verify that it meets the following hardware and operating system requirements:
 
@@ -31,12 +31,12 @@ For alpha testers and standalone physical devices, install the worker applicatio
 
 ![Scan to Download AndroGrid Worker APK](assets/download-qr.png)
 
-[**Direct Download: androgrid-worker.apk (Permanent Latest Release)**](https://github.com/ligature-platform/androgrid-android/releases/latest/download/androgrid-worker.apk)
+[**Download the alpha.7 worker APK**](https://github.com/ligature-platform/androgrid-android/releases/download/v0.0.1-alpha.7/androgrid-worker.apk)
 
 1. **Step 1: Scan QR Code and Tap "Download":**
    - Point your phone camera or QR scanner at the code above, or tap the direct download link in your mobile browser.
    - The signed `androgrid-worker.apk` binary (under 25 MB) will download to your device's `Download` directory.
-   - Verify the downloaded APK against the SHA-256 checksum in `SHA256SUMS.txt` from that release and check the APK signer against the official signing lineage.
+   - Verify the APK against the [alpha.7 checksum ledger](https://github.com/ligature-platform/androgrid-android/releases/download/v0.0.1-alpha.7/SHA256SUMS.txt). In `apksigner verify --print-certs` output, check that the certificate SHA-256 is `754d59244fd968c6db88e45d0f100bf5356543b4d8d13160c057ae9a0a86c381`.
 
 2. **Step 2: Toggle "Allow from this source" and Complete Installation:**
    - Tap the completed download notification or open the APK in your device's Files/Downloads app.
@@ -315,3 +315,7 @@ This avoids staging the APK in world-readable storage. The Android package manag
 ### 4. Direct Cluster Blob Hosting vs. GitHub 302 Redirect Policy
 - **Cluster Artifact Store:** Declarative OTA node upgrades are dispatched over cluster control plane directives (`NodeUpgradeDirective`) referencing the cluster artifact store (`/v1/blobs/<sha256>`).
 - **SSRF and Redirect Prevention:** `UpgradeManager.downloadApkStream()` strictly disables HTTP redirects (`followRedirects(false)`) to protect against Server-Side Request Forgery (SSRF) and transport hijacking. Because GitHub Release download URLs issue HTTP 302 redirects, OTA directives must always target the authoritative cluster blob endpoint rather than external redirecting URLs. GitHub Releases serves strictly as the initial manual sideloading channel for human testers.
+
+## Get help
+
+Use the [alpha feedback form](https://github.com/ligature-platform/androgrid-android/issues/new?template=alpha-feedback.yml) for installation, enrollment, or task problems. Send suspected vulnerabilities through the [private reporting route](https://github.com/ligature-platform/androgrid-android/security/advisories/new).
