@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="manual_endpoint_surface">#21262D</color>
+    <color name="manual_endpoint_text">#F1F4F9</color>
+    <color name="manual_endpoint_hint">#ADB7C3</color>
+    <color name="manual_endpoint_line">#8795A5</color>
+    <color name="manual_endpoint_focus">#86C7FF</color>
+    <color name="manual_endpoint_selection">#294F74</color>
+
+    <style name="ManualEndpointDialog" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">@color/manual_endpoint_focus</item>
+        <item name="android:colorControlActivated">@color/manual_endpoint_focus</item>
+    </style>
+</resources>

@@ -690,52 +690,67 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Shows the manual fallback with one day/night appearance for the dialog and its controls.
+     *
+     * Traces to: [REQ-OP-001]
+     */
     internal fun showManualEndpointDialog() {
         val repo = settingsRepository ?: SharedPreferencesClusterSettingsRepository.getInstance(applicationContext)
         val currentSettings = repo.getSettings()
+        val builder = AlertDialog.Builder(this, R.style.ManualEndpointDialog)
+        val dialogContext = builder.context
 
-        val layout = LinearLayout(this).apply {
+        val layout = LinearLayout(dialogContext).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 32, 48, 16)
+            setBackgroundResource(R.color.manual_endpoint_surface)
         }
 
-        val hostInput = EditText(this).apply {
+        val hostInput = EditText(dialogContext).apply {
             hint = "Host IP or Hostname (e.g. 10.100.102.6)"
             setText(if (currentSettings.wifiHost != "127.0.0.1") currentSettings.wifiHost else "")
             inputType = InputType.TYPE_CLASS_TEXT
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#888888"))
         }
-        val portInput = EditText(this).apply {
+        val portInput = EditText(dialogContext).apply {
             hint = "gRPC Port (default: 50051)"
             setText(currentSettings.wifiPort.toString())
             inputType = InputType.TYPE_CLASS_NUMBER
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#888888"))
         }
-        val tokenInput = EditText(this).apply {
+        val tokenInput = EditText(dialogContext).apply {
             hint = "Pairing Token (optional if enrolled)"
             inputType = InputType.TYPE_CLASS_TEXT
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#888888"))
         }
-        val caInput = EditText(this).apply {
+        val caInput = EditText(dialogContext).apply {
             hint = "CA Fingerprint (64 hex characters, optional)"
             inputType = InputType.TYPE_CLASS_TEXT
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#888888"))
         }
 
-        layout.addView(TextView(this).apply { text = "Host Address:"; setTextColor(Color.LTGRAY) })
-        layout.addView(hostInput)
-        layout.addView(TextView(this).apply { text = "Port:"; setTextColor(Color.LTGRAY) })
-        layout.addView(portInput)
-        layout.addView(TextView(this).apply { text = "Pairing Token:"; setTextColor(Color.LTGRAY) })
-        layout.addView(tokenInput)
-        layout.addView(TextView(this).apply { text = "CA Fingerprint:"; setTextColor(Color.LTGRAY) })
-        layout.addView(caInput)
+        val textColor = ContextCompat.getColor(dialogContext, R.color.manual_endpoint_text)
+        val hintColor = ContextCompat.getColor(dialogContext, R.color.manual_endpoint_hint)
+        val selectionColor = ContextCompat.getColor(dialogContext, R.color.manual_endpoint_selection)
+        val fieldTint = ContextCompat.getColorStateList(dialogContext, R.color.manual_endpoint_field_tint)
+        val fields = listOf(
+            "Host Address:" to hostInput,
+            "Port:" to portInput,
+            "Pairing Token:" to tokenInput,
+            "CA Fingerprint:" to caInput
+        )
+        for ((label, input) in fields) {
+            input.id = View.generateViewId()
+            input.setTextColor(textColor)
+            input.setHintTextColor(hintColor)
+            input.highlightColor = selectionColor
+            input.backgroundTintList = fieldTint
+            layout.addView(TextView(dialogContext).apply {
+                text = label
+                labelFor = input.id
+                setTextColor(textColor)
+            })
+            layout.addView(input)
+        }
 
-        val dialog = AlertDialog.Builder(this)
+        val dialog = builder
             .setTitle("Manual Cluster Endpoint Fallback")
             .setView(layout)
             .setPositiveButton("Probe & Connect") { _, _ ->
