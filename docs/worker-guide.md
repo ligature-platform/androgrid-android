@@ -209,10 +209,10 @@ adb push client.p12 /sdcard/Download/client.p12
 
 In the AndroGrid Worker application:
 1. Open **Settings** (gear icon in the top right).
-2. Tap **Import Client Certificate**.
+2. Tap **Import PKCS#12 (.p12) KeyStore**.
 3. Select `/sdcard/Download/client.p12` and enter the chosen password.
-4. The key is securely stored in the hardware-backed Android KeyStore.
-5. Once imported, delete the unencrypted archive from device storage and workstation:
+4. The app extracts the certificate and private key into the settings fields. Tap **Save Settings** to apply them. Hardware backing for this legacy import is unverified.
+5. After saving, remove the temporary bundle and the workstation private-key copy:
    ```bash
    adb shell rm -f /sdcard/Download/client.p12
    rm -f client.p12 client_node_pixel_7_01.key
