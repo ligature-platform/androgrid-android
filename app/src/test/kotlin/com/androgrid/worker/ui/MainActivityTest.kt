@@ -242,7 +242,10 @@ class MainActivityTest {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         return try {
             bitmap.eraseColor(surface)
-            view.draw(Canvas(bitmap))
+            val canvas = Canvas(bitmap)
+            // Use the same viewport origin as the parent when drawing a scrolled child.
+            canvas.translate(-view.scrollX.toFloat(), -view.scrollY.toFloat())
+            view.draw(canvas)
             measure(bitmap)
         } finally {
             bitmap.recycle()
