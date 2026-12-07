@@ -36,6 +36,7 @@ import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowAlertDialog
+import java.time.Duration
 import kotlin.math.ceil
 import kotlin.math.floor
 
@@ -88,9 +89,11 @@ class MainActivityTest {
         val activity = controller.create().start().resume().visible().get()
         try {
             activity.showManualEndpointDialog()
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofMillis(32))
             val dialog = checkNotNull(ShadowAlertDialog.getLatestAlertDialog())
             try {
                 val decor = checkNotNull(dialog.window).decorView as ViewGroup
+                assertThat(decor.isAttachedToWindow).isTrue()
                 val form = descendants(decor).filterIsInstance<ViewGroup>().first { group ->
                     group.children.count { it is EditText } == 4
                 }

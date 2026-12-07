@@ -1,5 +1,6 @@
 package com.androgrid.worker.automation
 
+import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -27,7 +28,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Traces to: [INV-001], [INV-002], [NFR-SEC-001], [REQ-OP-001], [REQ-OP-002]
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], application = Application::class)
 class TestAutomationReceiverTest {
 
     @get:Rule
